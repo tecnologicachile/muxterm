@@ -412,4 +412,4 @@ function findTranscriptByCwd(cwd, exclude) {
   }
 }
 
-module.exports = { parseLine, readTail, readTailSync, readBefore, slugForCwd, findTranscriptByCwd, PROJECTS_DIR, TAIL_BYTES };
+module.exports = { parseLine, readTail, readTailSync, readBefore, slugForCwd, findTranscriptByCwd, PROJECTS_DIR, TAIL_BYTES, SKIP_PREFIX };

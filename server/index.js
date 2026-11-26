@@ -12,6 +12,7 @@ const paths = require('./paths');
 const authRoutes = require('./auth');
 const ttydManager = require('./ttyd-manager');
 const claudeSessions = require('./claude-sessions');
+const claudeSearch = require('./claude-search');
 const jwt = require('jsonwebtoken');
 const database = require('../db/database');
 const tmuxManager = require('../utils/tmuxManager');
@@ -1275,6 +1276,37 @@ io.on('connection', (socket) => {
       const terminalId = data && data.terminalId;
       if (!terminalId || !claudeListeners.has(terminalId)) return ack({ error: 'not watching' });
       const r = await claudeSessions.older(terminalId, data.file, Number(data.before));
+      ack(r || { error: 'stale' });
+    } catch (e) {
+      ack({ error: e.message });
+    }
+  });
+
+  // Search the whole transcript, not only the stretch the view has loaded.
+  // Same gate as "Cargar anteriores", and the file is the one the server
+  // follows for this terminal, never a path from the client.
+  socket.on('claude-search', async (data, ack) => {
+    if (typeof ack !== 'function') return;
+    try {
+      const terminalId = data && data.terminalId;
+      if (!terminalId || !claudeListeners.has(terminalId)) return ack({ error: 'not watching' });
+      const file = claudeSessions.watchedFile(terminalId);
+      if (!file) return ack({ error: 'no transcript' });
+      ack(await claudeSearch.search(file, String((data && data.q) || '').slice(0, 200)));
+    } catch (e) {
+      ack({ error: e.message });
+    }
+  });
+
+  // The messages and replies around a result further back than the view has.
+  socket.on('claude-search-context', async (data, ack) => {
+    if (typeof ack !== 'function') return;
+    try {
+      const terminalId = data && data.terminalId;
+      if (!terminalId || !claudeListeners.has(terminalId)) return ack({ error: 'not watching' });
+      const file = claudeSessions.watchedFile(terminalId);
+      if (!file || file !== data.file) return ack({ error: 'stale' });
+      const r = await claudeSearch.context(file, Number(data.gen), Number(data.pos), data.before == null ? 12 : Number(data.before) || 0, data.after == null ? 12 : Number(data.after) || 0);
       ack(r || { error: 'stale' });
     } catch (e) {
       ack({ error: e.message });

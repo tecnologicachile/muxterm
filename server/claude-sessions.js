@@ -418,6 +418,12 @@ async function older(terminalId, file, before) {
   return { events: r.events.filter(e => e.kind !== 'queue'), start: r.start, more: r.more, file };
 }
 
+/** The transcript a watched terminal follows now, or null. */
+function watchedFile(terminalId) {
+  const w = watchers.get(terminalId);
+  return (w && w.file) || null;
+}
+
 /**
  * Start (or join) a tail for this terminal. `onEvents(payload)` fires with the
  * backlog first, then with each batch appended afterwards.
@@ -535,5 +541,5 @@ function describeWatchers() {
 
 module.exports = { listPanes, readSuggestion, readPermission, readPicker, readStatusLine, readBackgroundShells, refreshScreens,
   listClaudePanes, resolveTranscript, registerFromHook, hookRegistration, HOOK_DIR, describeWatchers,
-  watch, unwatch, unwatchAllFor, older, terminalIdFromTmuxSession
+  watch, unwatch, unwatchAllFor, older, watchedFile, terminalIdFromTmuxSession
 };

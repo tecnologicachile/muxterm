@@ -17,7 +17,10 @@ import {
   VolumeUp as VolumeUpIcon,
   PlayArrow as PlayArrowIcon,
   ContentCopy as CopyIcon,
-  Check as CheckIcon
+  Check as CheckIcon,
+  KeyboardArrowUp as ArrowUpIcon,
+  KeyboardArrowDown as ArrowDownIcon,
+  Close as CloseIcon
 } from '@mui/icons-material';
 
 // Touch devices have no hover, so the copy buttons stay visible there.
@@ -59,6 +62,7 @@ function CopyButton({ text, title = 'Copiar', sx }) {
 }
 import { useSocket } from '../utils/SocketContext';
 import { toSpeech, speak, stopSpeaking, speechSupported, silentLoopUri, fetchSpeechUrl, speechChunks, repliesToRead } from '../utils/speech';
+import { fold, queryWords, rangesIn, setHighlight, hitLabel } from '../utils/chatSearch';
 
 /**
  * Rich view of the Claude Code session running in a terminal.
@@ -799,6 +803,35 @@ const fetchFor = (item) => {
 // keep-alive and the headset button; the page must not compete for them.
 const inNativeApp = () => typeof window !== 'undefined' && !!window.muxtermNative;
 
+/**
+ * A message or reply in the search reader: what is around a result further
+ * back than the thread has loaded. Same look as in the thread, with when it
+ * was said, since there is nothing around it to place it in time.
+ */
+const ReaderItem = memo(function ReaderItem({ it, focus }) {
+  const mark = focus ? { outline: '1px solid rgba(255,196,0,0.55)', outlineOffset: '3px', borderRadius: '3px' } : {};
+  const when = <Box sx={{ fontSize: '9px', color: '#5a6a62', letterSpacing: '0.5px', mb: 0.25 }}>{hitLabel(it)}</Box>;
+  if (it.kind === 'prompt') {
+    return (
+      <Box data-pos={it.pos} sx={{ mb: 1, mt: 1.5, borderLeft: '3px solid #00aa55', pl: 1.25, backgroundColor: 'rgba(0,170,85,0.06)', py: 0.75, borderRadius: '0 4px 4px 0', ...mark }}>
+        {when}
+        {splitPasted(it.text).map((part, j) => part.pasted ? (
+          <Box key={j} sx={{ my: 0.5, pl: 1, borderLeft: '2px solid #3a5a48', color: '#b5b5b5', fontSize: '12px' }}>
+            <Box sx={{ fontSize: '9px', color: '#6a8a78', textTransform: 'uppercase', letterSpacing: '1px', mb: 0.25 }}>Texto pegado</Box>
+            <MiniMarkdown text={part.text} />
+          </Box>
+        ) : <MiniMarkdown key={j} text={part.text} />)}
+      </Box>
+    );
+  }
+  return (
+    <Box data-pos={it.pos} sx={{ mb: 1, ...(it.narration ? { color: '#9a9a9a', fontSize: '12px' } : {}), ...mark }}>
+      {when}
+      <MiniMarkdown text={it.text} />
+    </Box>
+  );
+});
+
 /* ---------- main view ---------- */
 
 export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, recording, onVoiceToggle }) {
@@ -986,6 +1019,186 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
       setOlderInfo(olderRef.current);
     });
   }, [socket, terminalId]);
+
+  // ---- Search in the whole conversation ----
+  // The server searches the transcript, not the stretch loaded here. A
+  // result already in the thread is scrolled to and marked; one further back
+  // opens in the reader, fed from the server's index, so the live thread is
+  // never stretched (and trimmed) to reach it.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [found, setFound] = useState(null);       // { file, gen, count, hits, words }
+  const [searching, setSearching] = useState(false);
+  const [searchNote, setSearchNote] = useState('');
+  const [hitAt, setHitAt] = useState(0);
+  const [reader, setReader] = useState(null);     // { file, gen, from, to, items, focus, words }
+  const [readerBusy, setReaderBusy] = useState(false);
+  const searchSeqRef = useRef(0);
+  const ctxSeqRef = useRef(0);
+  const searchInputRef = useRef(null);
+  const readerRef = useRef(null);
+  const readerScrollRef = useRef(null);           // 'focus', or { height, top } after "Ver anteriores"
+  const pendingHitRef = useRef(null);
+  const [hitTick, setHitTick] = useState(0);
+  const eventsRef = useRef(events);
+  useEffect(() => { eventsRef.current = events; }, [events]);
+  // One highlight name per view: two panels in modo conversación each mark their own.
+  const hlName = useMemo(() => `chs${Math.random().toString(36).slice(2, 8)}`, []);
+
+  const ask = useCallback((name, payload, ms = 30000) => new Promise((resolve) => {
+    if (!socket) return resolve({ error: 'offline' });
+    let done = false;
+    const t = setTimeout(() => { if (!done) { done = true; resolve({ error: 'timeout' }); } }, ms);
+    socket.emit(name, payload, (res) => {
+      if (done) return;
+      done = true; clearTimeout(t);
+      resolve(res || { error: 'empty' });
+    });
+  }), [socket]);
+
+  const showHit = useCallback(async (f, i) => {
+    const hit = f && f.hits[i];
+    if (!hit) return;
+    setHitAt(i);
+    setSearchNote('');
+    const seq = ++ctxSeqRef.current;
+    if (eventsRef.current.some(e => e.uuid === hit.uuid && e.kind === hit.kind)) {
+      setReader(null);
+      pendingHitRef.current = { hit, words: f.words };
+      setHitTick(t => t + 1);
+      return;
+    }
+    setReaderBusy(true);
+    const res = await ask('claude-search-context', { terminalId, file: f.file, gen: f.gen, pos: hit.pos });
+    if (seq !== ctxSeqRef.current) return;
+    setReaderBusy(false);
+    if (res.error) {
+      setSearchNote(res.error === 'stale' ? 'La conversación cambió desde la búsqueda; búscalo de nuevo.' : 'No se pudo abrir ese punto de la conversación.');
+      return;
+    }
+    readerScrollRef.current = 'focus';
+    setReader({ ...res, focus: hit.pos, words: f.words });
+  }, [ask, terminalId]);
+
+  const runSearch = useCallback(async (q) => {
+    const seq = ++searchSeqRef.current;
+    if (!queryWords(q).length) {
+      ctxSeqRef.current++;
+      setFound(null); setSearching(false); setSearchNote(''); setReader(null); setReaderBusy(false);
+      setHighlight(hlName, []);
+      return;
+    }
+    setSearching(true); setSearchNote('');
+    // The first search in a long conversation builds the server's index:
+    // seconds on a transcript of a gigabyte.
+    const res = await ask('claude-search', { terminalId, q }, 60000);
+    if (seq !== searchSeqRef.current) return;
+    setSearching(false);
+    if (res.error) {
+      setFound(null);
+      setSearchNote(res.error === 'timeout' ? 'El servidor no respondió; inténtalo de nuevo.' : 'No se pudo buscar en esta conversación.');
+      return;
+    }
+    setFound(res);
+    if (res.hits.length) showHit(res, 0);
+    else { ctxSeqRef.current++; setReader(null); setReaderBusy(false); setHighlight(hlName, []); }
+  }, [ask, terminalId, hlName, showHit]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const t = setTimeout(() => runSearch(query), 400);
+    return () => clearTimeout(t);
+  }, [query, searchOpen, runSearch]);
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    setTimeout(() => { try { searchInputRef.current && searchInputRef.current.focus(); searchInputRef.current.select(); } catch (e) {} }, 0);
+    // Start building the index while the query is being typed.
+    if (socket && terminalId) socket.emit('claude-search', { terminalId, q: '' }, () => {});
+  }, [socket, terminalId]);
+
+  const closeSearch = useCallback(() => {
+    searchSeqRef.current++; ctxSeqRef.current++;
+    setSearchOpen(false); setQuery(''); setFound(null); setSearching(false);
+    setSearchNote(''); setReader(null); setReaderBusy(false);
+    setHighlight(hlName, []);
+  }, [hlName]);
+
+  // Another terminal is another conversation.
+  useEffect(() => { closeSearch(); }, [terminalId, closeSearch]);
+  useEffect(() => () => setHighlight(hlName, []), [hlName]);
+
+  const stepHit = (d) => {
+    if (!found || !found.hits.length) return;
+    const i = hitAt + d;
+    if (i < 0 || i >= found.hits.length) return;
+    showHit(found, i);
+  };
+
+  const onSearchKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); closeSearch(); return; }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      // Typed and not searched yet: search now rather than wait out the pause.
+      if (!found || !found.words || found.words.join(' ') !== queryWords(query).join(' ')) { runSearch(query); return; }
+      stepHit(e.shiftKey ? -1 : 1);
+    }
+  };
+
+  // A result in the thread: bring it into view and mark the words in it.
+  useLayoutEffect(() => {
+    const p = pendingHitRef.current;
+    const root = scrollRef.current;
+    if (!p || reader || !root) return;
+    pendingHitRef.current = null;
+    let nodes = [];
+    try { nodes = [...root.querySelectorAll(`[data-ev="${CSS.escape(p.hit.uuid)}"]`)]; } catch (e) {}
+    if (!nodes.length) return;
+    const node = nodes.find(n => p.words.every(w => fold(n.textContent).includes(w))) || nodes[0];
+    node.scrollIntoView({ block: 'center' });
+    stickRef.current = false;
+    setHighlight(hlName, rangesIn(node, p.words));
+    try {
+      node.animate([{ boxShadow: '0 0 0 2px rgba(255,196,0,0.7)' }, { boxShadow: '0 0 0 2px rgba(255,196,0,0)' }], { duration: 1800, easing: 'ease-out' });
+    } catch (e) {}
+  }, [hitTick, reader, hlName]);
+
+  // The reader: open on the result, keep the place when more goes in above,
+  // and mark the words in everything it shows.
+  useLayoutEffect(() => {
+    const el = readerRef.current;
+    if (!reader || !el) return;
+    const want = readerScrollRef.current;
+    readerScrollRef.current = null;
+    if (want === 'focus') {
+      const f = el.querySelector(`[data-pos="${reader.focus}"]`);
+      if (f) f.scrollIntoView({ block: 'center' });
+    } else if (want && typeof want === 'object') {
+      el.scrollTop = want.top + (el.scrollHeight - want.height);
+    }
+    setHighlight(hlName, rangesIn(el, reader.words));
+  }, [reader, hlName]);
+
+  const extendReader = async (dir) => {
+    if (!reader || readerBusy) return;
+    const seq = ++ctxSeqRef.current;
+    setReaderBusy(true);
+    const res = await ask('claude-search-context', dir < 0
+      ? { terminalId, file: reader.file, gen: reader.gen, pos: reader.from, before: 20, after: 0 }
+      : { terminalId, file: reader.file, gen: reader.gen, pos: reader.to - 1, before: 0, after: 20 });
+    if (seq !== ctxSeqRef.current) return;
+    setReaderBusy(false);
+    if (res.error) { setSearchNote('No se pudo cargar más; busca de nuevo.'); return; }
+    const el = readerRef.current;
+    if (dir < 0 && el) readerScrollRef.current = { height: el.scrollHeight, top: el.scrollTop };
+    setReader(r => {
+      if (!r) return r;
+      const have = new Set(r.items.map(it => it.pos));
+      const more = res.items.filter(it => !have.has(it.pos));
+      const items = dir < 0 ? [...more, ...r.items] : [...r.items, ...more];
+      return { ...r, items, from: Math.min(r.from, res.from), to: Math.max(r.to, res.to), entries: res.entries };
+    });
+  };
 
   // Keep what you were reading in place when older items go in above it.
   useLayoutEffect(() => {
@@ -1305,7 +1518,7 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
           const pad = ev.sidechain ? { borderLeft: '2px solid #444', pl: 1, ml: 0.5 } : {};
           if (ev.kind === 'prompt') {
             return (
-              <Box key={`e${i}`} sx={{ ...pad, mb: 1, mt: 1.5, borderLeft: '3px solid #00aa55', pl: 1.25, backgroundColor: 'rgba(0,170,85,0.06)', py: 0.75, borderRadius: '0 4px 4px 0' }}>
+              <Box key={`e${i}`} data-ev={ev.uuid} sx={{ ...pad, mb: 1, mt: 1.5, borderLeft: '3px solid #00aa55', pl: 1.25, backgroundColor: 'rgba(0,170,85,0.06)', py: 0.75, borderRadius: '0 4px 4px 0' }}>
                 {ev.midTurn && <Box sx={{ fontSize: '9px', color: '#6a8a78', textTransform: 'uppercase', letterSpacing: '1px', mb: 0.25 }}>Mientras trabajaba</Box>}
                 {splitPasted(ev.text).map((part, j) => part.pasted ? (
                   <Box key={j} sx={{ my: 0.5, pl: 1, borderLeft: '2px solid #3a5a48', color: '#b5b5b5', fontSize: '12px' }}>
@@ -1318,7 +1531,7 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
           }
           if (ev.kind === 'text') {
             return (
-              <Box key={`e${i}`} sx={{ ...pad, mb: 1, '&:hover .copy-btn': { opacity: 1 }, ...(ev.narration ? { color: '#9a9a9a', fontSize: '12px' } : {}) }}>
+              <Box key={`e${i}`} data-ev={ev.uuid} sx={{ ...pad, mb: 1, '&:hover .copy-btn': { opacity: 1 }, ...(ev.narration ? { color: '#9a9a9a', fontSize: '12px' } : {}) }}>
                 <MiniMarkdown text={ev.text} />
                 <Box sx={{ display: 'flex', justifyContent: 'flex-start', mt: '-2px' }}>
                   <CopyButton text={ev.text} title="Copiar respuesta" sx={{ opacity: TOUCH ? 0.6 : 0, transition: 'opacity 0.1s' }} />
@@ -1410,8 +1623,21 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
   }, [pickerKey]);
 
 
+  const curHit = found && found.hits[hitAt];
+  const searchCount = searching ? null
+    : found ? (found.count ? `${hitAt + 1} de ${found.count}` : 'Sin resultados')
+    : '';
+
   return (
-    <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', backgroundColor: '#0a0a0a' }}>
+    <Box
+      onKeyDown={(e) => {
+        // Ctrl+F inside the view searches the whole conversation; the
+        // browser's own find only sees the stretch loaded on screen.
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) { e.preventDefault(); openSearch(); }
+      }}
+      sx={{ height: '100%', display: 'flex', flexDirection: 'column', backgroundColor: '#0a0a0a' }}
+    >
+      <style>{`::highlight(${hlName}) { background-color: rgba(255, 196, 0, 0.45); color: #fff; }`}</style>
       <Box sx={{
         px: 1.5, py: 0.6, borderBottom: '1px solid #222', flexShrink: 0,
         display: 'flex', alignItems: 'center', gap: 1, minWidth: 0
@@ -1429,6 +1655,14 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
             companion app's WebView, which does not have it. */}
         {(
           <Box sx={{ display: 'flex', gap: 0.5, ml: 'auto', flexShrink: 0, alignItems: 'center' }}>
+            <IconButton
+              size="small"
+              onClick={() => (searchOpen ? closeSearch() : openSearch())}
+              sx={{ padding: '3px', color: searchOpen ? '#00ff00' : '#999', '&:hover': { color: '#00ff00' } }}
+              title="Buscar en la conversación (Ctrl+F)"
+            >
+              <SearchIcon sx={{ fontSize: 17 }} />
+            </IconButton>
             {/* A play triangle and a worded switch: two speaker glyphs side by
                 side were impossible to tell apart. */}
             <IconButton
@@ -1457,6 +1691,50 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
           </Box>
         )}
       </Box>
+      {searchOpen && (
+        <Box sx={{ flexShrink: 0, borderBottom: '1px solid #222', backgroundColor: '#101010', px: 1, py: 0.5 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+            <Box
+              component="input"
+              ref={searchInputRef}
+              type="search"
+              enterKeyHint="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={onSearchKey}
+              placeholder="Buscar en toda la conversación"
+              sx={{
+                flex: 1, minWidth: 0, background: '#0a0a0a', border: '1px solid #333', borderRadius: '4px',
+                color: '#ddd', fontFamily: 'inherit', fontSize: TOUCH ? '16px' : '12px', px: 1, py: '4px', outline: 'none',
+                '&:focus': { borderColor: '#00aa55' }
+              }}
+            />
+            <Box sx={{ fontSize: '11px', color: found && !found.count ? '#a66' : '#888', minWidth: 58, textAlign: 'center', whiteSpace: 'nowrap', display: 'flex', justifyContent: 'center' }}>
+              {searchCount === null ? <CircularProgress size={11} sx={{ color: '#888' }} /> : searchCount}
+            </Box>
+            <IconButton size="small" onClick={() => stepHit(1)} disabled={!found || hitAt >= found.hits.length - 1}
+              title="Anterior (más antiguo) · Enter" sx={{ padding: '3px', color: '#aaa', '&.Mui-disabled': { color: '#444' } }}>
+              <ArrowUpIcon sx={{ fontSize: 19 }} />
+            </IconButton>
+            <IconButton size="small" onClick={() => stepHit(-1)} disabled={!found || hitAt <= 0}
+              title="Siguiente (más reciente) · Shift+Enter" sx={{ padding: '3px', color: '#aaa', '&.Mui-disabled': { color: '#444' } }}>
+              <ArrowDownIcon sx={{ fontSize: 19 }} />
+            </IconButton>
+            <IconButton size="small" onClick={closeSearch} title="Cerrar búsqueda · Esc" sx={{ padding: '3px', color: '#aaa' }}>
+              <CloseIcon sx={{ fontSize: 17 }} />
+            </IconButton>
+          </Box>
+          {(searchNote || curHit || readerBusy || (searching && query)) && (
+            <Box sx={{ fontSize: '10px', color: searchNote ? '#ffa726' : '#6f7f77', mt: 0.25, pl: 0.25, display: 'flex', gap: 1 }}>
+              {searchNote || (searching ? 'Buscando… la primera búsqueda en una conversación larga tarda unos segundos' : hitLabel(curHit))}
+              {readerBusy && !searchNote && <CircularProgress size={9} sx={{ color: '#888', alignSelf: 'center' }} />}
+              {found && found.count > found.hits.length && hitAt >= found.hits.length - 1 && !searchNote && (
+                <Box component="span" sx={{ color: '#555' }}>· se recorren los {found.hits.length} más recientes</Box>
+              )}
+            </Box>
+          )}
+        </Box>
+      )}
       {link !== 'ok' && events.length > 0 && (
         // Only over a thread already on screen: that is the one that can pass
         // for current when it is not. A first load has its own placeholder.
@@ -1468,6 +1746,42 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
         }}>
           <CircularProgress size={10} sx={{ color: link === 'down' ? '#ffa726' : '#888' }} />
           {link === 'down' ? 'Sin conexión con el servidor, reconectando… lo de abajo puede no estar al día' : 'Actualizando la conversación…'}
+        </Box>
+      )}
+      <Box sx={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}>
+      {reader && (
+        // Over the thread, not instead of it: the thread keeps its place.
+        <Box sx={{ position: 'absolute', inset: 0, zIndex: 2, backgroundColor: '#0a0a0a', display: 'flex', flexDirection: 'column' }}>
+          <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.5, borderBottom: '1px solid #222', backgroundColor: 'rgba(255,196,0,0.06)' }}>
+            <Box sx={{ fontSize: '10.5px', color: '#c9b46a', flex: 1, minWidth: 0 }}>
+              Más atrás en la conversación · solo mensajes y respuestas
+            </Box>
+            <Box component="button" type="button" onClick={() => { ctxSeqRef.current++; setReader(null); setReaderBusy(false); setHighlight(hlName, []); }} sx={{
+              background: 'transparent', border: '1px solid #444', borderRadius: '4px', color: '#bbb', px: 1, py: '2px',
+              fontSize: '10.5px', fontFamily: 'inherit', cursor: 'pointer', whiteSpace: 'nowrap', '&:hover': { borderColor: '#00aa55', color: '#cfe' }
+            }}>Volver al hilo</Box>
+          </Box>
+          <Box ref={readerRef} sx={{ flex: 1, overflow: 'auto', px: 1.5, py: 1, ...darkScroll }}>
+            {reader.from > 0 ? (
+              <Box sx={{ textAlign: 'center', mb: 1 }}>
+                <Box component="button" type="button" onClick={() => extendReader(-1)} disabled={readerBusy} sx={{
+                  background: 'transparent', border: '1px solid #333', borderRadius: '4px', color: '#8aa', px: 1.5, py: 0.5,
+                  fontSize: '11px', fontFamily: 'inherit', cursor: 'pointer'
+                }}>Ver anteriores</Box>
+              </Box>
+            ) : (
+              <Box sx={{ textAlign: 'center', mb: 1.5, fontSize: '10px', color: '#555', letterSpacing: '0.5px' }}>— Inicio de la conversación —</Box>
+            )}
+            {reader.items.map(it => <ReaderItem key={it.pos} it={it} focus={it.pos === reader.focus} />)}
+            {reader.to < reader.entries && (
+              <Box sx={{ textAlign: 'center', mt: 1 }}>
+                <Box component="button" type="button" onClick={() => extendReader(1)} disabled={readerBusy} sx={{
+                  background: 'transparent', border: '1px solid #333', borderRadius: '4px', color: '#8aa', px: 1.5, py: 0.5,
+                  fontSize: '11px', fontFamily: 'inherit', cursor: 'pointer'
+                }}>Ver siguientes</Box>
+              </Box>
+            )}
+          </Box>
         </Box>
       )}
       <Box ref={scrollRef} onScroll={onScroll} data-chat-scroll={terminalId} sx={{
@@ -1511,6 +1825,7 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
             {activityEs(activity, false)}
           </Box>
         )}
+      </Box>
       </Box>
 
       {speechError && (
