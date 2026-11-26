@@ -1039,6 +1039,7 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
   const readerRef = useRef(null);
   const readerScrollRef = useRef(null);           // 'focus', or { height, top } after "Ver anteriores"
   const pendingHitRef = useRef(null);
+  const markedRef = useRef(null);                 // { hit, words } marked in the thread now
   const [hitTick, setHitTick] = useState(0);
   const eventsRef = useRef(events);
   useEffect(() => { eventsRef.current = events; }, [events]);
@@ -1077,13 +1078,14 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
       return;
     }
     readerScrollRef.current = 'focus';
+    markedRef.current = null;
     setReader({ ...res, focus: hit.pos, words: f.words });
   }, [ask, terminalId]);
 
   const runSearch = useCallback(async (q) => {
     const seq = ++searchSeqRef.current;
     if (!queryWords(q).length) {
-      ctxSeqRef.current++;
+      ctxSeqRef.current++; markedRef.current = null;
       setFound(null); setSearching(false); setSearchNote(''); setReader(null); setReaderBusy(false);
       setHighlight(hlName, []);
       return;
@@ -1101,12 +1103,20 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
     }
     setFound(res);
     if (res.hits.length) showHit(res, 0);
-    else { ctxSeqRef.current++; setReader(null); setReaderBusy(false); setHighlight(hlName, []); }
+    else { ctxSeqRef.current++; markedRef.current = null; setReader(null); setReaderBusy(false); setHighlight(hlName, []); }
   }, [ask, terminalId, hlName, showHit]);
 
+  const foundRef = useRef(null);
+  useEffect(() => { foundRef.current = found; }, [found]);
   useEffect(() => {
     if (!searchOpen) return;
-    const t = setTimeout(() => runSearch(query), 400);
+    const t = setTimeout(() => {
+      // Enter already ran this very search: running it again would take
+      // the result you moved to back to the newest.
+      const f = foundRef.current;
+      if (f && f.words && f.words.join(' ') === queryWords(query).join(' ')) return;
+      runSearch(query);
+    }, 400);
     return () => clearTimeout(t);
   }, [query, searchOpen, runSearch]);
 
@@ -1118,7 +1128,7 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
   }, [socket, terminalId]);
 
   const closeSearch = useCallback(() => {
-    searchSeqRef.current++; ctxSeqRef.current++;
+    searchSeqRef.current++; ctxSeqRef.current++; markedRef.current = null;
     setSearchOpen(false); setQuery(''); setFound(null); setSearching(false);
     setSearchNote(''); setReader(null); setReaderBusy(false);
     setHighlight(hlName, []);
@@ -1136,7 +1146,7 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
   };
 
   const onSearchKey = (e) => {
-    if (e.key === 'Escape') { e.preventDefault(); closeSearch(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSearch(); return; }
     if (e.key === 'Enter') {
       e.preventDefault();
       // Typed and not searched yet: search now rather than wait out the pause.
@@ -1157,11 +1167,25 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
     const node = nodes.find(n => p.words.every(w => fold(n.textContent).includes(w))) || nodes[0];
     node.scrollIntoView({ block: 'center' });
     stickRef.current = false;
+    markedRef.current = p;
     setHighlight(hlName, rangesIn(node, p.words));
     try {
       node.animate([{ boxShadow: '0 0 0 2px rgba(255,196,0,0.7)' }, { boxShadow: '0 0 0 2px rgba(255,196,0,0)' }], { duration: 1800, easing: 'ease-out' });
     } catch (e) {}
   }, [hitTick, reader, hlName]);
+
+  // Nodes are keyed by position, so "Cargar anteriores" or a new event can
+  // put other text where the marked one was: find it again, or unmark.
+  useLayoutEffect(() => {
+    const m = markedRef.current;
+    const root = scrollRef.current;
+    if (!m || reader || !root) return;
+    let nodes = [];
+    try { nodes = [...root.querySelectorAll(`[data-ev="${CSS.escape(m.hit.uuid)}"]`)]; } catch (e) {}
+    const node = nodes.find(n => m.words.every(w => fold(n.textContent).includes(w))) || nodes[0];
+    if (node) setHighlight(hlName, rangesIn(node, m.words));
+    else { markedRef.current = null; setHighlight(hlName, []); }
+  }, [events, reader, hlName]);
 
   // The reader: open on the result, keep the place when more goes in above,
   // and mark the words in everything it shows.
