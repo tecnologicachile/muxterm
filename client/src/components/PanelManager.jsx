@@ -25,6 +25,8 @@ import { useSocket } from '../utils/SocketContext';
 import logger from '../utils/logger';
 
 // "9 min", "2 h", "35 s": how long something has been going on.
+const PHONE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+
 function agoShort(ts) {
   const s = Math.max(0, Math.round((Date.now() - Date.parse(ts || '')) / 1000));
   if (!isFinite(s)) return '';
@@ -499,7 +501,9 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
         sx={{
           height: '100%',
           width: '100%',
-          border: dragOverPanelId === panel.id ? '2px solid #00ff00' : isActive ? '2px solid #00ff00' : '1px solid #333',
+          // A phone shows one terminal at a time: marking the active one
+          // only takes room (and stays even in landscape, past 768 px).
+          border: PHONE ? 'none' : dragOverPanelId === panel.id ? '2px solid #00ff00' : isActive ? '2px solid #00ff00' : '1px solid #333',
           boxShadow: dragOverPanelId === panel.id ? 'inset 0 0 20px rgba(0, 255, 0, 0.15)' : 'none',
           backgroundColor: '#000',
           position: 'relative',
