@@ -24,9 +24,20 @@ function LocalFileBrowser({ open, onClose, terminalId, mode = 'local', sshConnec
   const [newFolderName, setNewFolderName] = useState('');
   const [sftpSessionId, setSftpSessionId] = useState(null);
   const fileInputRef = useRef(null);
-  // The upload going on: { name, loaded, total, abort }. Closing the dialog
-  // does not stop it; opening it again shows where it is.
+  // The upload going on: { name, loaded, total, abort }. The browser is
+  // mounted afresh each time it opens, so closing it would leave the upload
+  // running with nothing to show it: closing asks, and leaving cancels.
   const [upload, setUpload] = useState(null);
+  const uploadRef = useRef(null);
+  useEffect(() => { uploadRef.current = upload; }, [upload]);
+  useEffect(() => () => { if (uploadRef.current) uploadRef.current.abort(); }, []);
+  const handleClose = () => {
+    if (upload) {
+      if (!window.confirm(`Se está subiendo "${upload.name}". ¿Cancelar la subida y cerrar?`)) return;
+      upload.abort();
+    }
+    onClose();
+  };
 
   const getToken = () => { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } };
   const apiBase = mode === 'ssh' ? '/api/sftp' : '/api/localfs';
@@ -238,10 +249,10 @@ function LocalFileBrowser({ open, onClose, terminalId, mode = 'local', sshConnec
 
   return (
     <>
-      <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth PaperProps={{ sx: { backgroundColor: '#1a1a1a', height: '70vh' } }}>
+      <Dialog open={open} onClose={handleClose} maxWidth="md" fullWidth PaperProps={{ sx: { backgroundColor: '#1a1a1a', height: '70vh' } }}>
         <DialogTitle sx={{ color: '#ccc', fontSize: '14px', borderBottom: '1px solid #333', display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: 1 }}>
           <span>📁 File Browser</span>
-          <IconButton size="small" onClick={onClose} sx={{ color: '#888' }}><CloseIcon fontSize="small" /></IconButton>
+          <IconButton size="small" onClick={handleClose} sx={{ color: '#888' }}><CloseIcon fontSize="small" /></IconButton>
         </DialogTitle>
         <DialogContent sx={{ p: 0, display: 'flex', flexDirection: 'column' }}>
           {/* Toolbar */}

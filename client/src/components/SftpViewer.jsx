@@ -206,7 +206,7 @@ function SftpViewer({ sftpConfig, panelId, initialPath, onPathChange }) {
               ? `Guardando ${upload.name}…`
               : `Subiendo ${upload.name} · ${formatBytes(upload.loaded)} de ${formatBytes(upload.total)} (${upload.total ? Math.round(upload.loaded * 100 / upload.total) : 0} %)`}
           </span>
-          <button onClick={upload.abort} style={styles.toolBtn}>Cancelar</button>
+          {!(upload.total && upload.loaded >= upload.total) && <button onClick={upload.abort} style={styles.toolBtn}>Cancelar</button>}
         </div>
       )}
 

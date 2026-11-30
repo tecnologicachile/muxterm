@@ -83,8 +83,20 @@ function discard(file) {
   if (file && file.path) fs.unlink(file.path, () => {});
 }
 
-/** Put the received file at dest: a rename, or a copy across filesystems. */
+/**
+ * Put the received file at dest: a rename, or a copy across filesystems.
+ * Overwriting keeps what writing into the file kept before: its mode (a
+ * script stays executable), and a symlink is written through, not replaced.
+ */
 async function moveInto(file, dest) {
+  let st = null;
+  try { st = await fs.promises.lstat(dest); } catch (e) { /* new file */ }
+  if (st && st.isSymbolicLink()) {
+    await fs.promises.copyFile(file.path, dest);
+    await fs.promises.unlink(file.path);
+    return;
+  }
+  if (st && st.isFile()) await fs.promises.chmod(file.path, st.mode & 0o7777).catch(() => {});
   try {
     await fs.promises.rename(file.path, dest);
   } catch (e) {
