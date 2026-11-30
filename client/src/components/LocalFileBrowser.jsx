@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Dialog, DialogTitle, DialogContent, DialogActions, Button, IconButton,
-  Box, Typography, TextField, CircularProgress, Breadcrumbs, Link
+  Box, Typography, TextField, CircularProgress, Breadcrumbs, Link, LinearProgress
 } from '@mui/material';
 import {
   Folder as FolderIcon, InsertDriveFile as FileIcon,
@@ -9,6 +9,7 @@ import {
   CreateNewFolder as NewFolderIcon, Upload as UploadIcon, Delete as DeleteIcon,
   Download as DownloadIcon, Edit as EditIcon
 } from '@mui/icons-material';
+import { uploadFile, formatBytes } from '../utils/upload';
 
 function LocalFileBrowser({ open, onClose, terminalId, mode = 'local', sshConnectionId = null }) {
   const [currentPath, setCurrentPath] = useState('');
@@ -23,6 +24,9 @@ function LocalFileBrowser({ open, onClose, terminalId, mode = 'local', sshConnec
   const [newFolderName, setNewFolderName] = useState('');
   const [sftpSessionId, setSftpSessionId] = useState(null);
   const fileInputRef = useRef(null);
+  // The upload going on: { name, loaded, total, abort }. Closing the dialog
+  // does not stop it; opening it again shows where it is.
+  const [upload, setUpload] = useState(null);
 
   const getToken = () => { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } };
   const apiBase = mode === 'ssh' ? '/api/sftp' : '/api/localfs';
@@ -194,21 +198,24 @@ function LocalFileBrowser({ open, onClose, terminalId, mode = 'local', sshConnec
       e.target.value = '';
       return;
     }
+    const dir = currentPath;
     const fd = new FormData();
-    fd.append('file', file);
-    fd.append('path', `${currentPath}/${file.name}`);
+    // Fields before the file, so the server has them when the file arrives.
+    fd.append('path', `${dir}/${file.name}`);
     if (mode === 'ssh') fd.append('sessionId', sftpSessionId);
-    try {
-      const r = await fetch(`${apiBase}/upload`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${getToken()}` },
-        body: fd
-      });
-      const d = await r.json();
-      if (d.status === 'ok') listDir(currentPath);
-      else alert(d.message);
-    } catch (err) { alert(err.message); }
+    fd.append('file', file);
     e.target.value = '';
+    const job = uploadFile(`${apiBase}/upload`, fd, getToken(), (loaded, total) =>
+      setUpload(u => u && { ...u, loaded, total }));
+    setUpload({ name: file.name, loaded: 0, total: file.size, abort: job.abort });
+    try {
+      await job.promise;
+      setUpload(null);
+      listDir(dir);
+    } catch (err) {
+      setUpload(null);
+      if (!err.aborted) alert(`No se pudo subir "${file.name}": ${err.message}`);
+    }
   };
 
   const formatSize = (bytes) => {
@@ -242,12 +249,28 @@ function LocalFileBrowser({ open, onClose, terminalId, mode = 'local', sshConnec
             <IconButton size="small" onClick={goUp} sx={{ color: '#888' }} title="Up"><UpIcon fontSize="small" /></IconButton>
             <IconButton size="small" onClick={() => listDir(currentPath)} sx={{ color: '#888' }} title="Refresh"><RefreshIcon fontSize="small" /></IconButton>
             <IconButton size="small" onClick={() => setNewFolderDialog(true)} sx={{ color: '#888' }} title="New Folder"><NewFolderIcon fontSize="small" /></IconButton>
-            <IconButton size="small" onClick={() => fileInputRef.current?.click()} sx={{ color: '#888' }} title="Upload"><UploadIcon fontSize="small" /></IconButton>
+            <IconButton size="small" onClick={() => fileInputRef.current?.click()} disabled={!!upload} sx={{ color: '#888' }} title="Upload"><UploadIcon fontSize="small" /></IconButton>
             <input ref={fileInputRef} type="file" style={{ display: 'none' }} onChange={handleUpload} />
             <Box sx={{ flex: 1, ml: 1, fontSize: '11px', color: '#888', fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {currentPath || '/'}
             </Box>
           </Box>
+
+          {upload && (() => {
+            const pct = upload.total ? Math.min(100, Math.round(upload.loaded * 100 / upload.total)) : 0;
+            const saving = upload.total && upload.loaded >= upload.total;
+            return (
+              <Box sx={{ px: 1.5, py: 0.75, borderBottom: '1px solid #333', backgroundColor: '#1d2a1d' }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                  <Typography sx={{ flex: 1, minWidth: 0, fontSize: '12px', color: '#ccc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {saving ? `Guardando ${upload.name}…` : `Subiendo ${upload.name} · ${formatBytes(upload.loaded)} de ${formatBytes(upload.total)} (${pct} %)`}
+                  </Typography>
+                  {!saving && <Button size="small" onClick={upload.abort} sx={{ color: '#aaa', fontSize: '11px', minWidth: 0, py: 0 }}>Cancelar</Button>}
+                </Box>
+                <LinearProgress variant={saving ? 'indeterminate' : 'determinate'} value={pct} sx={{ mt: 0.5, height: 4, borderRadius: 2 }} />
+              </Box>
+            );
+          })()}
 
           {/* Filter bar */}
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.5, borderBottom: '1px solid #222', backgroundColor: '#1a1a1a' }}>

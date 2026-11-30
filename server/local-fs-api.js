@@ -3,11 +3,10 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { execSync } = require('child_process');
-const multer = require('multer');
 const ttydManager = require('./ttyd-manager');
 const router = express.Router();
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
+const { receiveFile, discard, moveInto } = require('./uploads');
 
 // Get CWD of a terminal's shell process via tmux pane_pid
 function getTerminalCwd(terminalId) {
@@ -108,12 +107,14 @@ router.post('/rename', (req, res) => {
 });
 
 // Upload file
-router.post('/upload', upload.single('file'), (req, res) => {
+router.post('/upload', receiveFile('file'), async (req, res) => {
   try {
     const destPath = req.body.path;
-    fs.writeFileSync(destPath, req.file.buffer);
+    if (!destPath) throw new Error('Falta la carpeta de destino');
+    await moveInto(req.file, destPath);
     res.json({ status: 'ok' });
   } catch (e) {
+    discard(req.file);
     res.status(500).json({ status: 'error', message: e.message });
   }
 });

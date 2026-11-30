@@ -1,13 +1,13 @@
 const express = require('express');
 const SftpClient = require('ssh2-sftp-client');
 const path = require('path');
-const multer = require('multer');
+const fs = require('fs');
+const { receiveFile, discard } = require('./uploads');
 const router = express.Router();
 
 // Store active SFTP connections per session
 const connections = new Map();
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 
 // Get or create SFTP connection
 async function getConnection(sessionId, config) {
@@ -169,15 +169,19 @@ router.post('/rename', async (req, res) => {
 });
 
 // Upload file
-router.post('/upload', upload.single('file'), async (req, res) => {
+router.post('/upload', receiveFile('file'), async (req, res) => {
   try {
     const { sessionId, path: destPath } = req.body;
+    // Same check as download: a session id names its owner.
+    if (!sessionId || !String(sessionId).startsWith(`${req.userId}_`)) return res.status(403).json({ status: 'error', message: 'Forbidden' });
     const conn = connections.get(sessionId);
     if (!conn) return res.status(401).json({ status: 'error', message: 'Not connected' });
-    await conn.client.put(req.file.buffer, destPath);
+    await conn.client.put(fs.createReadStream(req.file.path), destPath);
     res.json({ status: 'ok' });
   } catch (e) {
     res.status(500).json({ status: 'error', message: e.message });
+  } finally {
+    discard(req.file);
   }
 });
 

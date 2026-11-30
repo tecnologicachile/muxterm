@@ -1,4 +1,5 @@
 import React, { useState, useRef, useCallback } from 'react';
+import { uploadFile, formatBytes } from '../utils/upload';
 
 function SftpViewer({ sftpConfig, panelId, initialPath, onPathChange }) {
   // Per-credential last-path key
@@ -18,6 +19,7 @@ function SftpViewer({ sftpConfig, panelId, initialPath, onPathChange }) {
   const [loading, setLoading] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const fileInputRef = useRef(null);
+  const [upload, setUpload] = useState(null);     // { name, loaded, total, abort }
 
   const getToken = () => localStorage.getItem('token') || '';
 
@@ -119,18 +121,23 @@ function SftpViewer({ sftpConfig, panelId, initialPath, onPathChange }) {
       e.target.value = '';
       return;
     }
-    setLoading(true);
+    const dir = currentPath;
     const formData = new FormData();
-    formData.append('file', file);
     formData.append('sessionId', sessionId);
-    formData.append('path', `${currentPath === '/' ? '' : currentPath}/${file.name}`);
-    await fetch('/api/sftp/upload', {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${getToken()}` },
-      body: formData
-    });
+    formData.append('path', `${dir === '/' ? '' : dir}/${file.name}`);
+    formData.append('file', file);
     e.target.value = '';
-    navigate(currentPath);
+    const job = uploadFile('/api/sftp/upload', formData, getToken(), (loaded, total) =>
+      setUpload(u => u && { ...u, loaded, total }));
+    setUpload({ name: file.name, loaded: 0, total: file.size, abort: job.abort });
+    try {
+      await job.promise;
+      setUpload(null);
+      navigate(dir);
+    } catch (err) {
+      setUpload(null);
+      if (!err.aborted) alert(`No se pudo subir "${file.name}": ${err.message}`);
+    }
   };
 
   const handleDownload = async (file) => {
@@ -187,10 +194,21 @@ function SftpViewer({ sftpConfig, panelId, initialPath, onPathChange }) {
         <button onClick={goUp} style={styles.toolBtn} disabled={currentPath === '/'}>⬆</button>
         <div style={styles.pathBar}>{currentPath}</div>
         <button onClick={handleMkdir} style={styles.toolBtn}>📁+</button>
-        <button onClick={() => fileInputRef.current?.click()} style={styles.toolBtn}>⬆📄</button>
+        <button onClick={() => fileInputRef.current?.click()} style={styles.toolBtn} disabled={!!upload}>⬆📄</button>
         <button onClick={() => navigate(currentPath)} style={styles.toolBtn}>🔄</button>
         <input ref={fileInputRef} type="file" style={{ display: 'none' }} onChange={handleUpload} />
       </div>
+
+      {upload && (
+        <div style={styles.uploadBar}>
+          <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {upload.total && upload.loaded >= upload.total
+              ? `Guardando ${upload.name}…`
+              : `Subiendo ${upload.name} · ${formatBytes(upload.loaded)} de ${formatBytes(upload.total)} (${upload.total ? Math.round(upload.loaded * 100 / upload.total) : 0} %)`}
+          </span>
+          <button onClick={upload.abort} style={styles.toolBtn}>Cancelar</button>
+        </div>
+      )}
 
       {/* File list */}
       <div style={styles.fileList}>
@@ -259,6 +277,7 @@ const styles = {
   fileActions: { display: 'flex', gap: '2px', opacity: 0.5 },
   actionBtn: { padding: '2px 4px', backgroundColor: 'transparent', border: 'none', cursor: 'pointer', fontSize: '12px' },
   loading: { padding: '20px', textAlign: 'center', color: '#666' },
+  uploadBar: { display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 8px', fontSize: '12px', color: '#ccc', backgroundColor: '#1d2a1d', borderBottom: '1px solid #333' },
   empty: { padding: '40px', textAlign: 'center', color: '#555' },
   connecting: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#888' },
   error: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '10px', color: '#ff4444' },

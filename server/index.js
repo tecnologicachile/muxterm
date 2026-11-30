@@ -68,6 +68,9 @@ if (!server) {
   server = http.createServer(app);
   console.log('[HTTP] Running without SSL');
 }
+// Node cuts any request still arriving after 5 minutes; a big upload over
+// a phone or a slow link takes longer than that.
+server.requestTimeout = 60 * 60 * 1000;
 
 // Socket.io uses /socket.io/ path, ttyd uses /ttyd/ path - no conflict
 const io = socketIo(server, {
