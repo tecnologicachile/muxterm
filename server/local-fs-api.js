@@ -42,10 +42,24 @@ router.get('/cwd/:terminalId', (req, res) => {
 });
 
 // List directory contents
+// Why a folder can't be listed, in words.
+function listError(e, p) {
+  if (e.code === 'ENOENT') return `No existe: ${p}`;
+  if (e.code === 'EACCES' || e.code === 'EPERM') return `Sin permiso para abrir ${p}`;
+  if (e.code === 'ENOTDIR') return `No es una carpeta: ${p}`;
+  return e.message;
+}
+
+// A path typed in the browser can be ~/…, or a file: then its folder is
+// listed and the file named in `selected`.
 router.post('/list', (req, res) => {
+  let dirPath = req.body && req.body.path ? expandHome(String(req.body.path)) : '';
   try {
-    const { path: dirPath } = req.body;
     if (!dirPath) return res.status(400).json({ status: 'error', message: 'Path required' });
+    let selected;
+    try {
+      if (fs.statSync(dirPath).isFile()) { selected = path.basename(dirPath); dirPath = path.dirname(dirPath); }
+    } catch (e) { /* readdir below says why */ }
     const entries = fs.readdirSync(dirPath, { withFileTypes: true });
     const files = entries.map(entry => {
       const fullPath = path.join(dirPath, entry.name);
@@ -63,9 +77,9 @@ router.post('/list', (req, res) => {
       if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-    res.json({ status: 'ok', path: dirPath, files });
+    res.json({ status: 'ok', path: dirPath, files, selected });
   } catch (e) {
-    res.status(500).json({ status: 'error', message: e.message });
+    res.status(500).json({ status: 'error', message: listError(e, dirPath) });
   }
 });
 

@@ -15,6 +15,12 @@ function LocalFileBrowser({ open, onClose, terminalId, mode = 'local', sshConnec
   const [currentPath, setCurrentPath] = useState('');
   const [files, setFiles] = useState([]);
   const [filter, setFilter] = useState('');
+  // Typing a path: the text while the bar is being edited, null otherwise.
+  const [pathEdit, setPathEdit] = useState(null);
+  const [pathError, setPathError] = useState('');
+  const [pathBusy, setPathBusy] = useState(false);
+  const pathInputRef = useRef(null);
+  const pendingFilterRef = useRef('');   // a typed file: filter its folder to it
   const filterInputRef = useRef(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -112,8 +118,48 @@ function LocalFileBrowser({ open, onClose, terminalId, mode = 'local', sshConnec
     if (currentPath) listDir(currentPath);
   }, [currentPath]);
 
-  // Clear filter when changing directories
-  useEffect(() => { setFilter(''); }, [currentPath]);
+  // Clear filter when changing directories (or show the file a typed path named)
+  useEffect(() => { setFilter(pendingFilterRef.current); pendingFilterRef.current = ''; }, [currentPath]);
+
+  const editPath = () => { setPathError(''); setPathEdit(currentPath || '/'); };
+  const cancelPath = () => { setPathEdit(null); setPathError(''); };
+  const editPathRef = useRef(editPath);
+  editPathRef.current = editPath;
+  useEffect(() => {
+    if (pathEdit === null) return;
+    const el = pathInputRef.current;
+    if (el) { el.focus(); el.select(); }
+  }, [pathEdit === null]);
+
+  const goToPath = async () => {
+    let p = (pathEdit || '').trim();
+    if (!p) return;
+    // Relative to the folder shown; /, ~ and ~/… as they are.
+    if (!p.startsWith('/') && p !== '~' && !p.startsWith('~/')) p = `${(currentPath || '').replace(/\/+$/, '')}/${p}`;
+    if (p.length > 1) p = p.replace(/\/+$/, '');
+    setPathBusy(true);
+    setPathError('');
+    try {
+      const body = mode === 'ssh' ? { sessionId: sftpSessionId, path: p } : { path: p, _: Date.now() };
+      const r = await fetch(`${apiBase}/list`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify(body)
+      });
+      const d = await r.json().catch(() => ({}));
+      if (d.status !== 'ok') { setPathError(d.message || `No se pudo abrir ${p}`); return; }
+      setPathEdit(null);
+      setError(null);
+      setFiles(d.files);
+      if (d.path === currentPath) setFilter(d.selected || '');
+      else { pendingFilterRef.current = d.selected || ''; setCurrentPath(d.path); }
+    } catch (e) {
+      setPathError(e.message);
+    } finally {
+      setPathBusy(false);
+    }
+  };
 
   // Keyboard shortcut: "/" or Ctrl+F focuses the filter
   useEffect(() => {
@@ -121,6 +167,11 @@ function LocalFileBrowser({ open, onClose, terminalId, mode = 'local', sshConnec
     const onKey = (e) => {
       // Skip if user is typing in an input/textarea
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        editPathRef.current();
+        return;
+      }
       if (e.key === '/' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f')) {
         e.preventDefault();
         filterInputRef.current?.focus();
@@ -262,10 +313,40 @@ function LocalFileBrowser({ open, onClose, terminalId, mode = 'local', sshConnec
             <IconButton size="small" onClick={() => setNewFolderDialog(true)} sx={{ color: '#888' }} title="New Folder"><NewFolderIcon fontSize="small" /></IconButton>
             <IconButton size="small" onClick={() => fileInputRef.current?.click()} disabled={!!upload} sx={{ color: '#888' }} title="Upload"><UploadIcon fontSize="small" /></IconButton>
             <input ref={fileInputRef} type="file" style={{ display: 'none' }} onChange={handleUpload} />
-            <Box sx={{ flex: 1, ml: 1, fontSize: '11px', color: '#888', fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {currentPath || '/'}
-            </Box>
+            {pathEdit === null ? (
+              <Box onClick={editPath} title="Escribir una ruta (Ctrl+L)"
+                sx={{ flex: 1, minWidth: 0, ml: 1, display: 'flex', alignItems: 'center', gap: 0.5, cursor: 'text',
+                  fontSize: '11px', color: '#888', fontFamily: 'monospace', border: '1px solid transparent', borderRadius: '3px', px: 0.5, py: 0.25,
+                  '&:hover': { borderColor: '#444', color: '#bbb' } }}>
+                <Box sx={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', direction: 'rtl', textAlign: 'left' }}>
+                  <bdi>{currentPath || '/'}</bdi>
+                </Box>
+                <EditIcon sx={{ fontSize: 13, opacity: 0.6, flexShrink: 0 }} />
+              </Box>
+            ) : (
+              <Box component="form" onSubmit={(e) => { e.preventDefault(); goToPath(); }}
+                sx={{ flex: 1, minWidth: 0, ml: 1, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                <input
+                  ref={pathInputRef}
+                  value={pathEdit}
+                  onChange={(e) => { setPathEdit(e.target.value); if (pathError) setPathError(''); }}
+                  onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelPath(); } }}
+                  placeholder="/ruta/a/la/carpeta  o  ~/carpeta"
+                  enterKeyHint="go" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                  style={{ flex: 1, minWidth: 0, background: '#111', color: '#ddd', border: `1px solid ${pathError ? '#f44' : '#555'}`,
+                    borderRadius: '3px', outline: 'none', padding: '3px 6px', fontFamily: 'monospace',
+                    fontSize: window.matchMedia && window.matchMedia('(pointer: coarse)').matches ? '16px' : '12px' }}
+                />
+                <Button type="submit" size="small" disabled={pathBusy} sx={{ minWidth: 0, px: 1, py: 0, fontSize: '11px', color: '#8f8' }}>
+                  {pathBusy ? <CircularProgress size={12} /> : 'Ir'}
+                </Button>
+                <IconButton size="small" onClick={cancelPath} sx={{ color: '#888', p: 0.25 }} title="Cancelar (Esc)"><CloseIcon sx={{ fontSize: 16 }} /></IconButton>
+              </Box>
+            )}
           </Box>
+          {pathError && (
+            <Box sx={{ px: 1.5, py: 0.5, fontSize: '12px', color: '#f66', backgroundColor: '#2a1616', borderBottom: '1px solid #333' }}>{pathError}</Box>
+          )}
 
           {upload && (() => {
             const pct = upload.total ? Math.min(100, Math.round(upload.loaded * 100 / upload.total)) : 0;

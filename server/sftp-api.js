@@ -115,11 +115,24 @@ router.post('/connect-by-id', async (req, res) => {
 // List directory
 router.post('/list', async (req, res) => {
   try {
-    const { sessionId, path: dirPath } = req.body;
+    const { sessionId } = req.body;
+    let dirPath = req.body.path || '/';
     const conn = connections.get(sessionId);
     if (!conn) return res.status(401).json({ status: 'error', message: 'Not connected' });
-    const list = await conn.client.list(dirPath || '/');
-    res.json({ status: 'ok', path: dirPath || '/', files: formatFiles(list, dirPath || '/') });
+    // Typed paths: ~ is where the SFTP session starts; a file opens its folder.
+    if (dirPath === '~' || dirPath.startsWith('~/')) {
+      const home = await conn.client.realPath('.');
+      dirPath = path.posix.join(home, dirPath.slice(1)) || '/';
+    }
+    let selected;
+    try {
+      const st = await conn.client.stat(dirPath);
+      if (st && st.isFile) { selected = path.posix.basename(dirPath); dirPath = path.posix.dirname(dirPath); }
+    } catch (e) {
+      return res.status(404).json({ status: 'error', message: `No existe o no se puede abrir: ${dirPath}` });
+    }
+    const list = await conn.client.list(dirPath);
+    res.json({ status: 'ok', path: dirPath, files: formatFiles(list, dirPath), selected });
   } catch (e) {
     res.status(500).json({ status: 'error', message: e.message });
   }
