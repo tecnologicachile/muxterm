@@ -20,7 +20,9 @@ import {
   Check as CheckIcon,
   KeyboardArrowUp as ArrowUpIcon,
   KeyboardArrowDown as ArrowDownIcon,
-  Close as CloseIcon
+  Close as CloseIcon,
+  RecordVoiceOver as VoiceModeIcon,
+  RateReview as ReviewIcon
 } from '@mui/icons-material';
 
 // Touch devices have no hover, so the copy buttons stay visible there.
@@ -832,6 +834,143 @@ const ReaderItem = memo(function ReaderItem({ it, focus }) {
   );
 });
 
+/* ---------- modo voz ---------- */
+// For when the phone is not being looked at (driving): the same voice
+// controls as the header and the composer, as big as the screen allows.
+// Nothing to read: the reply is heard, the state is a word in large type
+// and every action is confirmed by a tone (and a buzz where there is one).
+// "Detener a Claude" sits up top, away from the thumb, so it is not hit by
+// mistake. Nothing here behaves differently from the small controls.
+function buzz() { try { if (navigator.vibrate) navigator.vibrate(25); } catch (e) { /* none */ } }
+
+function BigButton({ onClick, disabled, color, bg, border, children, title, sx }) {
+  return (
+    <Box
+      component="button"
+      type="button"
+      title={title}
+      disabled={disabled}
+      onClick={() => { buzz(); onClick(); }}
+      sx={{
+        flex: 1, minWidth: 0, minHeight: 0, borderRadius: '18px', cursor: 'pointer', fontFamily: 'inherit',
+        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.5,
+        fontSize: '22px', fontWeight: 600, color, backgroundColor: bg, border: `3px solid ${border}`,
+        WebkitTapHighlightColor: 'transparent', userSelect: 'none', touchAction: 'manipulation',
+        '&:active': { filter: 'brightness(1.4)' },
+        '&:disabled': { opacity: 0.3, cursor: 'default' },
+        ...sx
+      }}
+    >{children}</Box>
+  );
+}
+
+export function VoiceMode({ title, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
+  speaking, onPlay, autoSpeak, onToggleAuto, link, speechError, onExit }) {
+  const elapsed = working ? activityEs(activity, true) : '';
+  const status = link === 'down' ? { text: 'Sin conexión', color: '#ffa726' }
+    : recording ? { text: 'Grabando', color: '#ff5a5a' }
+    : waiting ? { text: 'Claude espera una respuesta en pantalla', color: '#ffcc66' }
+    : speaking ? { text: 'Leyendo', color: '#00e676' }
+    : working ? { text: `Trabajando${elapsed ? ` · ${elapsed}` : ''}`, color: '#ffa726' }
+    : { text: 'Listo', color: '#8a8a8a' };
+
+  // A phone on the dashboard must not go dark between one press and the
+  // next: keep the screen on while this is open. The browser drops the lock
+  // whenever the page is hidden, so it is taken again on coming back.
+  useEffect(() => {
+    let lock = null;
+    let gone = false;
+    const take = async () => {
+      if (!navigator.wakeLock || document.visibilityState !== 'visible') return;
+      try {
+        const l = await navigator.wakeLock.request('screen');
+        if (gone) l.release().catch(() => {}); else lock = l;
+      } catch (e) { /* refused (battery saver, no support): the screen just sleeps */ }
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') take(); };
+    take();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      gone = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      if (lock) lock.release().catch(() => {});
+    };
+  }, []);
+
+  return (
+    <Box sx={{
+      position: 'absolute', inset: 0, zIndex: 20, backgroundColor: '#060606',
+      display: 'flex', flexDirection: 'column', p: 1.5, gap: 1.5,
+      paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))'
+    }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, flexShrink: 0 }}>
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Box sx={{ color: '#00aa55', fontSize: '12px', fontWeight: 700, letterSpacing: '0.05em' }}>MODO VOZ</Box>
+          <Box sx={{ color: '#666', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</Box>
+        </Box>
+        {working && (
+          <Box component="button" type="button" onClick={() => { buzz(); onInterrupt(); }} title="Detener a Claude, como Esc en el terminal"
+            sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.5, px: 1.25, height: 44, borderRadius: '10px',
+              color: '#ffa726', backgroundColor: 'rgba(255,167,38,0.10)', border: '1px solid #8a5a14', fontSize: '14px', fontFamily: 'inherit', cursor: 'pointer' }}>
+            <StopIcon sx={{ fontSize: 20 }} /> Detener a Claude
+          </Box>
+        )}
+        <Box component="button" type="button" onClick={onExit} title="Volver a la conversación"
+          sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.5, px: 1.25, height: 44, borderRadius: '10px',
+            color: '#aaa', backgroundColor: '#141414', border: '1px solid #333', fontSize: '14px', fontFamily: 'inherit', cursor: 'pointer' }}>
+          <CloseIcon sx={{ fontSize: 20 }} /> Salir
+        </Box>
+      </Box>
+
+      <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.5, py: 0.5,
+        color: status.color, fontSize: '28px', fontWeight: 700, textAlign: 'center' }}>
+        {(working || link === 'down') && !recording && !speaking && <CircularProgress size={26} sx={{ color: status.color, flexShrink: 0 }} />}
+        {recording && <Box sx={{ width: 20, height: 20, borderRadius: '50%', backgroundColor: '#ff3b3b', flexShrink: 0,
+          animation: 'mxVoicePulse 1.2s ease-in-out infinite', '@keyframes mxVoicePulse': { '50%': { opacity: 0.2 } } }} />}
+        <Box component="span" sx={{ minWidth: 0 }}>{status.text}</Box>
+      </Box>
+      {speechError && <Box sx={{ flexShrink: 0, color: '#ff8080', fontSize: '15px', textAlign: 'center' }}>{speechError}</Box>}
+
+      <Box sx={{ display: 'flex', gap: 1.5, flexShrink: 0, height: 'clamp(84px, 16vh, 130px)' }}>
+        <BigButton onClick={onPlay} color={speaking ? '#00e676' : '#ddd'} bg={speaking ? 'rgba(0,230,118,0.12)' : '#141414'}
+          border={speaking ? '#00aa55' : '#333'} title={speaking ? 'Detener la lectura' : 'Escuchar la última respuesta'}>
+          {speaking ? <><StopIcon sx={{ fontSize: 40 }} /> Callar</> : <><PlayArrowIcon sx={{ fontSize: 46 }} /> Escuchar</>}
+        </BigButton>
+        <BigButton onClick={onToggleAuto} color={autoSpeak ? '#00e676' : '#888'} bg={autoSpeak ? 'rgba(0,230,118,0.12)' : '#141414'}
+          border={autoSpeak ? '#00aa55' : '#333'} title="Leer cada respuesta en cuanto llega">
+          <VolumeUpIcon sx={{ fontSize: 36 }} />
+          <Box component="span" sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', lineHeight: 1.1 }}>
+            <Box component="span" sx={{ fontSize: '14px', fontWeight: 500, opacity: 0.8 }}>Automático</Box>
+            <Box component="span">{autoSpeak ? 'Sí' : 'No'}</Box>
+          </Box>
+        </BigButton>
+      </Box>
+
+      {/* The rest of the screen is the mic: the one button pressed most. */}
+      {!recording ? (
+        <BigButton onClick={() => onVoiceToggle(true)} disabled={!onVoiceToggle || !!waiting}
+          color="#fff" bg="#0c3a20" border="#00aa55" title="Dictar un mensaje" sx={{ flex: 1, minHeight: 140 }}>
+          <MicIcon sx={{ fontSize: 72 }} /> <Box component="span" sx={{ fontSize: '30px' }}>Hablar</Box>
+        </BigButton>
+      ) : (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, flex: 1, minHeight: 140 }}>
+          <BigButton onClick={() => onVoiceToggle(true)} color="#fff" bg="#5a1010" border="#ff3b3b"
+            title="Detener y enviar" sx={{ flex: 3 }}>
+            <SendIcon sx={{ fontSize: 60 }} /> <Box component="span" sx={{ fontSize: '30px' }}>Enviar</Box>
+          </BigButton>
+          {/* The native recorder cannot hand the text back for review. */}
+          {!inNativeApp() && (
+            <BigButton onClick={() => onVoiceToggle(false)} color="#aaa" bg="#141414" border="#333"
+              title="Detener y revisar el texto antes de enviarlo" sx={{ flex: 1, fontSize: '17px' }}>
+              <ReviewIcon sx={{ fontSize: 26 }} /> Revisar antes de enviar
+            </BigButton>
+          )}
+        </Box>
+      )}
+    </Box>
+  );
+}
+
 /* ---------- main view ---------- */
 
 export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, recording, onVoiceToggle }) {
@@ -982,6 +1121,13 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
   const silentUri = useMemo(() => { try { return silentLoopUri(); } catch (e) { return ''; } }, []);
 
   const enqueueSpeechRef = useRef(() => {});
+  const [voiceMode, setVoiceMode] = useState(() => {
+    try { return localStorage.getItem('muxterm-voicemode') === '1'; } catch (e) { return false; }
+  });
+  const setVoice = (on) => {
+    try { localStorage.setItem('muxterm-voicemode', on ? '1' : '0'); } catch (e) {}
+    setVoiceMode(on);
+  };
   const autoSpeakRef = useRef(autoSpeak);
   useEffect(() => { autoSpeakRef.current = autoSpeak; }, [autoSpeak]);
 
@@ -1659,7 +1805,7 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
         // browser's own find only sees the stretch loaded on screen.
         if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) { e.preventDefault(); openSearch(); }
       }}
-      sx={{ height: '100%', display: 'flex', flexDirection: 'column', backgroundColor: '#0a0a0a' }}
+      sx={{ height: '100%', display: 'flex', flexDirection: 'column', backgroundColor: '#0a0a0a', position: 'relative' }}
     >
       <style>{`::highlight(${hlName}) { background-color: rgba(255, 196, 0, 0.45); color: #fff; }`}</style>
       <Box sx={{
@@ -1679,6 +1825,18 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
             companion app's WebView, which does not have it. */}
         {(
           <Box sx={{ display: 'flex', gap: 0.5, ml: 'auto', flexShrink: 0, alignItems: 'center' }}>
+            <Box
+              onClick={() => setVoice(true)}
+              title="Modo voz: botones grandes para dictar y escuchar"
+              sx={{
+                display: 'flex', alignItems: 'center', gap: '3px', cursor: 'pointer',
+                px: 0.6, py: '2px', borderRadius: 1, userSelect: 'none',
+                border: '1px solid #3a3a3a', color: '#999', '&:hover': { borderColor: '#00aa55', color: '#00ff00' }
+              }}
+            >
+              <VoiceModeIcon sx={{ fontSize: 13 }} />
+              <Box component="span" sx={{ fontSize: '9px', fontWeight: 700, letterSpacing: '0.04em' }}>VOZ</Box>
+            </Box>
             <IconButton
               size="small"
               onClick={() => (searchOpen ? closeSearch() : openSearch())}
@@ -2073,6 +2231,25 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
           {statusLine.mode && <span>{statusLine.mode}</span>}
           {statusLine.agents != null && <span>{statusLine.agents} agente{statusLine.agents === 1 ? '' : 's'}</span>}
         </Box>
+      )}
+
+      {voiceMode && (
+        <VoiceMode
+          title={title}
+          recording={recording}
+          onVoiceToggle={onVoiceToggle}
+          waiting={waiting}
+          working={working}
+          activity={activity}
+          onInterrupt={interrupt}
+          speaking={speaking}
+          onPlay={speakLast}
+          autoSpeak={autoSpeak}
+          onToggleAuto={toggleAutoSpeak}
+          link={link}
+          speechError={speechError}
+          onExit={() => setVoice(false)}
+        />
       )}
 
       <Composer

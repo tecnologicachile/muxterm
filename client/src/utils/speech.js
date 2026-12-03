@@ -259,3 +259,27 @@ export function playTone(uri) {
     a.play().catch(() => {});
   } catch (e) {}
 }
+
+/**
+ * The cues the companion app gives with its own tones, for the browser's
+ * recorder: you hear that it started, that it stopped, and whether it went.
+ * Without them, dictating without looking (driving) is guesswork.
+ */
+const CUES = {
+  start: [[880, 140]],
+  stop: [[660, 120]],
+  sent: [[990, 90], [1320, 110]],
+  fail: [[330, 420]]
+};
+const cueCache = {};
+export function cue(kind) {
+  const steps = CUES[kind];
+  if (!steps) return;
+  let at = 0;
+  for (const [freq, ms] of steps) {
+    const key = freq + ':' + ms;
+    const uri = cueCache[key] || (cueCache[key] = toneUri(freq, ms, 0.35));
+    setTimeout(() => playTone(uri), at);
+    at += ms + 60;
+  }
+}

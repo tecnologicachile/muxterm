@@ -23,6 +23,7 @@ import LocalFileBrowser from './LocalFileBrowser';
 import ClaudeChatView from './ClaudeChatView';
 import { useSocket } from '../utils/SocketContext';
 import logger from '../utils/logger';
+import { cue } from '../utils/speech';
 
 // "9 min", "2 h", "35 s": how long something has been going on.
 const PHONE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
@@ -176,9 +177,11 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       };
       mediaRecorderRef.current = recorder;
       recorder.start();
+      cue('start');
       setRecordingPanelId(panel.id);
     } catch (e) {
       stopStream();
+      cue('fail');
       setVoiceDialog({ open: true, terminalId: panel.terminalId, text: '', loading: false, error: 'Microphone permission denied.' });
     }
   };
@@ -194,6 +197,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
     const recorder = mediaRecorderRef.current;
     setRecordingPanelId(null);
     if (recorder && recorder.state !== 'inactive') {
+      cue('stop');
       try { recorder.stop(); } catch (e) { stopStream(); }
     } else {
       stopStream();
@@ -224,14 +228,17 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
         });
         const data = await r.json().catch(() => ({}));
         if (!r.ok || data.status !== 'ok' || !(data.text || '').trim()) {
+          cue('fail');
           setVoiceToast(null);
           setVoiceDialog({ open: true, terminalId, text: data.text || '', loading: false, error: data.message || 'No se entendió el audio' });
           return;
         }
         await sendText(terminalId, data.text.trim());
+        cue('sent');
         setVoiceToast({ text: data.text.trim(), tone: 'ok' });
         setTimeout(() => setVoiceToast(null), 4000);
       } catch (e) {
+        cue('fail');
         setVoiceToast(null);
         setVoiceDialog({ open: true, terminalId, text: '', loading: false, error: 'No se pudo enviar: ' + e.message });
       }
@@ -1222,6 +1229,9 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
         <Box sx={{
           position: 'fixed', bottom: 16, left: '50%', transform: 'translateX(-50%)',
           zIndex: 1400, maxWidth: '80vw', px: 2, py: 1, borderRadius: 2,
+          // Only says what happened: taps go through to what is under it
+          // (the modo voz mic sits right there).
+          pointerEvents: 'none',
           backgroundColor: 'rgba(18,18,18,0.97)',
           border: `1px solid ${voiceToast.tone === 'error' ? '#8a3b3b' : voiceToast.tone === 'busy' ? '#555' : '#2e6b3e'}`,
           color: '#ddd', fontSize: '12px', boxShadow: '0 4px 18px rgba(0,0,0,0.5)'
