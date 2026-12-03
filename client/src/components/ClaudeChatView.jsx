@@ -16,6 +16,7 @@ import {
   Stop as StopIcon,
   VolumeUp as VolumeUpIcon,
   PlayArrow as PlayArrowIcon,
+  Pause as PauseIcon,
   ContentCopy as CopyIcon,
   Check as CheckIcon,
   KeyboardArrowUp as ArrowUpIcon,
@@ -869,14 +870,20 @@ function BigButton({ onClick, disabled, color, bg, border, children, title, sx }
 const SHORT = '@media (orientation: landscape) and (max-height: 520px)';
 
 export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
-  speaking, onPlay, autoSpeak, onToggleAuto, link, speechError, onExit }) {
+  speaking, paused, onPlay, onPause, onStop, autoSpeak, onToggleAuto, link, speechError, onExit }) {
   const elapsed = working ? activityEs(activity, true) : '';
   const status = link === 'down' ? { text: 'Sin conexión', color: '#ffa726' }
     : recording ? { text: 'Grabando', color: '#ff5a5a' }
     : waiting ? { text: 'Claude espera una respuesta en pantalla', color: '#ffcc66' }
+    : paused ? { text: 'En pausa', color: '#ffcc66' }
     : speaking ? { text: 'Leyendo', color: '#00e676' }
     : working ? { text: `Trabajando${elapsed ? ` · ${elapsed}` : ''}`, color: '#ffa726' }
     : { text: 'Listo', color: '#8a8a8a' };
+  // Three buttons in a row do not fit a phone held upright with the icon
+  // beside the word: then the icon goes on top. On its side they are a column.
+  const tight = speaking
+    ? { flexDirection: 'column', gap: 0.25, fontSize: '19px', px: 0.5, [SHORT]: { flexDirection: 'row', gap: 1.5, fontSize: '22px' } }
+    : {};
 
   // A phone on the dashboard must not go dark between one press and the
   // next: keep the screen on while this is open. The browser drops the lock
@@ -941,14 +948,28 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
 
       <Box sx={{ display: 'flex', gap: 1.5, flexShrink: 0, height: 'clamp(84px, 16vh, 130px)',
         [SHORT]: { flex: 1, height: 'auto', minHeight: 0, flexDirection: 'column' } }}>
-        <BigButton onClick={onPlay} color={speaking ? '#00e676' : '#ddd'} bg={speaking ? 'rgba(0,230,118,0.12)' : '#141414'}
-          border={speaking ? '#00aa55' : '#333'} title={speaking ? 'Detener la lectura' : 'Escuchar la última respuesta'}>
-          {speaking ? <><StopIcon sx={{ fontSize: 40 }} /> Callar</> : <><PlayArrowIcon sx={{ fontSize: 46 }} /> Escuchar</>}
-        </BigButton>
+        {/* While a reply is read: pause it (and carry on from the same word)
+            or drop it. Idle: read the last reply. */}
+        {speaking ? (
+          <>
+            <BigButton onClick={onPause} color={paused ? '#ffcc66' : '#00e676'} bg={paused ? 'rgba(255,204,102,0.12)' : 'rgba(0,230,118,0.12)'}
+              border={paused ? '#8a6a20' : '#00aa55'} title={paused ? 'Seguir leyendo desde donde quedó' : 'Pausar la lectura'} sx={tight}>
+              {paused ? <><PlayArrowIcon sx={{ fontSize: 46 }} /> Seguir</> : <><PauseIcon sx={{ fontSize: 42 }} /> Pausa</>}
+            </BigButton>
+            <BigButton onClick={onStop} color="#ddd" bg="#141414" border="#333" title="Dejar de leer esta respuesta" sx={tight}>
+              <StopIcon sx={{ fontSize: 40 }} /> Callar
+            </BigButton>
+          </>
+        ) : (
+          <BigButton onClick={onPlay} color="#ddd" bg="#141414" border="#333" title="Escuchar la última respuesta">
+            <PlayArrowIcon sx={{ fontSize: 46 }} /> Escuchar
+          </BigButton>
+        )}
         <BigButton onClick={onToggleAuto} color={autoSpeak ? '#00e676' : '#888'} bg={autoSpeak ? 'rgba(0,230,118,0.12)' : '#141414'}
-          border={autoSpeak ? '#00aa55' : '#333'} title="Leer cada respuesta en cuanto llega">
+          border={autoSpeak ? '#00aa55' : '#333'} title="Leer cada respuesta en cuanto llega" sx={tight}>
           <VolumeUpIcon sx={{ fontSize: 36 }} />
-          <Box component="span" sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', lineHeight: 1.1 }}>
+          <Box component="span" sx={{ display: 'flex', flexDirection: 'column', alignItems: speaking ? 'center' : 'flex-start', lineHeight: 1.1,
+            [SHORT]: { alignItems: 'flex-start' } }}>
             <Box component="span" sx={{ fontSize: '14px', fontWeight: 500, opacity: 0.8 }}>Automático</Box>
             <Box component="span">{autoSpeak ? 'Sí' : 'No'}</Box>
           </Box>
@@ -1004,6 +1025,13 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
   const anchorRef = useRef(null);
   const orphansRef = useRef(new Map());
   const [speaking, setSpeaking] = useState(false);
+  // Paused mid-reply: the piece keeps its place and the rest of the queue
+  // waits behind it; `speaking` stays true until it is read or dropped.
+  const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
+  // The piece is being read by the browser's own voice (the server's failed):
+  // pause and resume go to that, not to the audio element.
+  const fallbackRef = useRef(false);
   const [speechError, setSpeechError] = useState('');
   const [suggestion, setSuggestion] = useState('');
   // A tool permission prompt read off the terminal screen, answered from here
@@ -1552,18 +1580,23 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
           });
         } catch (e) {}
       }
-      await a.play();
+      // Paused while it downloaded: it waits loaded, at the start.
+      if (!pausedRef.current) {
+        // A pause while play() is still starting rejects it (AbortError):
+        // that is the pause, not a failure to fall back from.
+        try { await a.play(); } catch (err) { if (!pausedRef.current) throw err; }
+      }
       await new Promise((resolve) => {
         let retry = null;
         // Android pauses us for a notification sound or a call. That used to
         // empty the whole queue; now the piece carries on once it has passed,
-        // and if it cannot, the next one plays.
+        // and if it cannot, the next one plays. A pause you asked for stays.
         const onPause = () => {
-          if (a.ended) return;
+          if (a.ended || pausedRef.current) return;
           clearTimeout(retry);
           retry = setTimeout(() => {
-            if (gen !== genRef.current || !a.paused || a.ended) return;
-            a.play().catch(() => done());
+            if (gen !== genRef.current || !a.paused || a.ended || pausedRef.current) return;
+            a.play().catch(() => { if (!pausedRef.current) done(); });
           }, 2500);
         };
         const done = () => {
@@ -1584,7 +1617,13 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
       // Falling back to the browser voice only helps while the screen is on,
       // which is exactly when it is still allowed to speak.
       if (document.visibilityState === 'visible' && speechSupported()) {
-        await new Promise((resolve) => speak(item.text, { onEnd: resolve, onError: resolve }));
+        fallbackRef.current = true;
+        try { audioRef.current.pause(); } catch (err) {}
+        await new Promise((resolve) => {
+          speak(item.text, { onEnd: resolve, onError: resolve });
+          if (pausedRef.current) setTimeout(() => { try { window.speechSynthesis.pause(); } catch (err) {} }, 0);
+        });
+        fallbackRef.current = false;
       } else {
         setSpeechError(((e && e.message) || 'No se pudo reproducir la voz')
           + (e && (e.network || e.final) ? '' : '. Revisa en Ajustes de Android → Texto a voz que haya una voz instalada'));
@@ -1621,19 +1660,53 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
     if (a) { try { a.pause(); } catch (e) {} }
     if (finishRef.current) finishRef.current();
     playingRef.current = false;
+    pausedRef.current = false;
+    fallbackRef.current = false;
+    setPaused(false);
     setSpeaking(false);
     if (idle !== true) keepAlive();
   }, [keepAlive]);
 
-  // The phone's media controls (notification, lock screen) stop the reading
-  // outright, rather than leaving a paused piece the code above would resume.
+  // Pause and carry on from the same point. New replies that arrive in the
+  // meantime wait in the queue behind the paused one.
+  const pauseReading = useCallback(() => {
+    if (!playingRef.current || pausedRef.current) return;
+    pausedRef.current = true;
+    setPaused(true);
+    const a = audioRef.current;
+    if (fallbackRef.current) { try { window.speechSynthesis.pause(); } catch (e) {} }
+    else if (a) { try { a.pause(); } catch (e) {} }
+    try { navigator.mediaSession.playbackState = 'paused'; } catch (e) {}
+  }, []);
+
+  const resumeReading = useCallback(() => {
+    if (!pausedRef.current) return;
+    pausedRef.current = false;
+    setPaused(false);
+    const a = audioRef.current;
+    if (fallbackRef.current) { try { window.speechSynthesis.resume(); } catch (e) {} }
+    else if (a && a.src && a.paused && !a.ended) {
+      a.play().catch(() => { if (!pausedRef.current && finishRef.current) finishRef.current(); });
+    }
+    try { navigator.mediaSession.playbackState = 'playing'; } catch (e) {}
+  }, []);
+
+  const togglePause = () => { if (pausedRef.current) resumeReading(); else pauseReading(); };
+
+  // The phone's media controls (notification, lock screen) pause and resume
+  // the reading like the buttons here; stop drops it.
   useEffect(() => {
     if (!autoSpeak || !('mediaSession' in navigator) || inNativeApp()) return;
     const set = (action, fn) => { try { navigator.mediaSession.setActionHandler(action, fn); } catch (e) {} };
-    set('pause', () => stopAll());
+    set('pause', () => pauseReading());
+    set('play', () => {
+      if (pausedRef.current) { resumeReading(); return; }
+      const a = audioRef.current;
+      if (a && a.paused) a.play().catch(() => {});
+    });
     set('stop', () => stopAll());
-    return () => { set('pause', null); set('stop', null); };
-  }, [autoSpeak, stopAll]);
+    return () => { set('pause', null); set('play', null); set('stop', null); };
+  }, [autoSpeak, stopAll, pauseReading, resumeReading]);
 
   const speakLast = () => {
     if (autoSpeakRef.current) keepAlive();   // this tap is a gesture: use it
@@ -1861,6 +1934,16 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
             </IconButton>
             {/* A play triangle and a worded switch: two speaker glyphs side by
                 side were impossible to tell apart. */}
+            {speaking && (
+              <IconButton
+                size="small"
+                onClick={togglePause}
+                sx={{ padding: '3px', color: paused ? '#ffcc66' : '#00ff00', '&:hover': { color: '#00ff00' } }}
+                title={paused ? 'Seguir leyendo desde donde quedó' : 'Pausar la lectura'}
+              >
+                {paused ? <PlayArrowIcon sx={{ fontSize: 17 }} /> : <PauseIcon sx={{ fontSize: 17 }} />}
+              </IconButton>
+            )}
             <IconButton
               size="small"
               onClick={speakLast}
@@ -2258,7 +2341,10 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
           activity={activity}
           onInterrupt={interrupt}
           speaking={speaking}
+          paused={paused}
           onPlay={speakLast}
+          onPause={togglePause}
+          onStop={() => stopAll()}
           autoSpeak={autoSpeak}
           onToggleAuto={toggleAutoSpeak}
           link={link}
