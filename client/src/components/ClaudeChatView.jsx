@@ -864,7 +864,11 @@ function BigButton({ onClick, disabled, color, bg, border, children, title, sx }
   );
 }
 
-export function VoiceMode({ title, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
+// A phone on a dashboard mount lies on its side: short and wide. Then the
+// buttons go in a column on the left and the mic takes the right half.
+const SHORT = '@media (orientation: landscape) and (max-height: 520px)';
+
+export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
   speaking, onPlay, autoSpeak, onToggleAuto, link, speechError, onExit }) {
   const elapsed = working ? activityEs(activity, true) : '';
   const status = link === 'down' ? { text: 'Sin conexión', color: '#ffa726' }
@@ -877,7 +881,9 @@ export function VoiceMode({ title, recording, onVoiceToggle, waiting, working, a
   // A phone on the dashboard must not go dark between one press and the
   // next: keep the screen on while this is open. The browser drops the lock
   // whenever the page is hidden, so it is taken again on coming back.
+  // Only the panel in view: the others stay mounted, hidden, on a phone.
   useEffect(() => {
+    if (!active) return undefined;
     let lock = null;
     let gone = false;
     const take = async () => {
@@ -895,7 +901,7 @@ export function VoiceMode({ title, recording, onVoiceToggle, waiting, working, a
       document.removeEventListener('visibilitychange', onVisible);
       if (lock) lock.release().catch(() => {});
     };
-  }, []);
+  }, [active]);
 
   return (
     <Box sx={{
@@ -922,8 +928,10 @@ export function VoiceMode({ title, recording, onVoiceToggle, waiting, working, a
         </Box>
       </Box>
 
+      <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 1.5, [SHORT]: { flexDirection: 'row' } }}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, flexShrink: 0, [SHORT]: { width: '46%', minHeight: 0 } }}>
       <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.5, py: 0.5,
-        color: status.color, fontSize: '28px', fontWeight: 700, textAlign: 'center' }}>
+        color: status.color, fontSize: '28px', fontWeight: 700, textAlign: 'center', [SHORT]: { fontSize: '22px', py: 0 } }}>
         {(working || link === 'down') && !recording && !speaking && <CircularProgress size={26} sx={{ color: status.color, flexShrink: 0 }} />}
         {recording && <Box sx={{ width: 20, height: 20, borderRadius: '50%', backgroundColor: '#ff3b3b', flexShrink: 0,
           animation: 'mxVoicePulse 1.2s ease-in-out infinite', '@keyframes mxVoicePulse': { '50%': { opacity: 0.2 } } }} />}
@@ -931,7 +939,8 @@ export function VoiceMode({ title, recording, onVoiceToggle, waiting, working, a
       </Box>
       {speechError && <Box sx={{ flexShrink: 0, color: '#ff8080', fontSize: '15px', textAlign: 'center' }}>{speechError}</Box>}
 
-      <Box sx={{ display: 'flex', gap: 1.5, flexShrink: 0, height: 'clamp(84px, 16vh, 130px)' }}>
+      <Box sx={{ display: 'flex', gap: 1.5, flexShrink: 0, height: 'clamp(84px, 16vh, 130px)',
+        [SHORT]: { flex: 1, height: 'auto', minHeight: 0, flexDirection: 'column' } }}>
         <BigButton onClick={onPlay} color={speaking ? '#00e676' : '#ddd'} bg={speaking ? 'rgba(0,230,118,0.12)' : '#141414'}
           border={speaking ? '#00aa55' : '#333'} title={speaking ? 'Detener la lectura' : 'Escuchar la última respuesta'}>
           {speaking ? <><StopIcon sx={{ fontSize: 40 }} /> Callar</> : <><PlayArrowIcon sx={{ fontSize: 46 }} /> Escuchar</>}
@@ -946,14 +955,17 @@ export function VoiceMode({ title, recording, onVoiceToggle, waiting, working, a
         </BigButton>
       </Box>
 
+      </Box>
+
       {/* The rest of the screen is the mic: the one button pressed most. */}
+      <Box sx={{ flex: 1, minHeight: 140, display: 'flex', flexDirection: 'column', gap: 1.5, [SHORT]: { minHeight: 0 } }}>
       {!recording ? (
         <BigButton onClick={() => onVoiceToggle(true)} disabled={!onVoiceToggle || !!waiting}
-          color="#fff" bg="#0c3a20" border="#00aa55" title="Dictar un mensaje" sx={{ flex: 1, minHeight: 140 }}>
+          color="#fff" bg="#0c3a20" border="#00aa55" title="Dictar un mensaje">
           <MicIcon sx={{ fontSize: 72 }} /> <Box component="span" sx={{ fontSize: '30px' }}>Hablar</Box>
         </BigButton>
       ) : (
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, flex: 1, minHeight: 140 }}>
+        <>
           <BigButton onClick={() => onVoiceToggle(true)} color="#fff" bg="#5a1010" border="#ff3b3b"
             title="Detener y enviar" sx={{ flex: 3 }}>
             <SendIcon sx={{ fontSize: 60 }} /> <Box component="span" sx={{ fontSize: '30px' }}>Enviar</Box>
@@ -965,8 +977,10 @@ export function VoiceMode({ title, recording, onVoiceToggle, waiting, working, a
               <ReviewIcon sx={{ fontSize: 26 }} /> Revisar antes de enviar
             </BigButton>
           )}
-        </Box>
+        </>
       )}
+      </Box>
+      </Box>
     </Box>
   );
 }
@@ -2236,6 +2250,7 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
       {voiceMode && (
         <VoiceMode
           title={title}
+          active={!!isActive}
           recording={recording}
           onVoiceToggle={onVoiceToggle}
           waiting={waiting}
