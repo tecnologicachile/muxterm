@@ -234,7 +234,6 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
           return;
         }
         await sendText(terminalId, data.text.trim());
-        cue('sent');
         setVoiceToast({ text: data.text.trim(), tone: 'ok' });
         setTimeout(() => setVoiceToast(null), 4000);
       } catch (e) {

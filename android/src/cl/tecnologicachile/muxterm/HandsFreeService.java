@@ -262,7 +262,8 @@ public class HandsFreeService extends Service {
                         busy = false;
                         status = r;
                         foreground(r, false);
-                        tone(good ? ToneGenerator.TONE_PROP_BEEP2 : ToneGenerator.TONE_PROP_NACK);
+                        // Silence means it went; only a failure makes a sound.
+                        if (!good) tone(ToneGenerator.TONE_PROP_NACK);
                         wakeOff();
                         if (file != null) file.delete();
                         // Back to the resting message after a while.
