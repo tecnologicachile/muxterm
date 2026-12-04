@@ -177,7 +177,6 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       };
       mediaRecorderRef.current = recorder;
       recorder.start();
-      cue('start');
       setRecordingPanelId(panel.id);
     } catch (e) {
       stopStream();
@@ -197,7 +196,6 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
     const recorder = mediaRecorderRef.current;
     setRecordingPanelId(null);
     if (recorder && recorder.state !== 'inactive') {
-      cue('stop');
       try { recorder.stop(); } catch (e) { stopStream(); }
     } else {
       stopStream();

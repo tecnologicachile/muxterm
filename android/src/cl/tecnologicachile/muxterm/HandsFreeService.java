@@ -88,14 +88,14 @@ public class HandsFreeService extends Service {
                 // Only the initial press: a held button repeats ACTION_DOWN
                 // many times a second, which toggled record/stop in a chain
                 // and sent Whisper a burst of unplayable millisecond files.
-                if (ev != null && ev.getAction() == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) press();
+                if (ev != null && ev.getAction() == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) press(false);
                 return true;
             }
             // Some stacks translate the key before it reaches us; treat those
             // the same, but they never arrive alongside the raw event.
             @Override public void onPlay()  { }
             @Override public void onPause() { }
-            @Override public void onSkipToNext() { press(); }
+            @Override public void onSkipToNext() { press(false); }
         });
         session.setPlaybackState(new PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
@@ -117,7 +117,7 @@ public class HandsFreeService extends Service {
         // The page's own mic button, routed here: getUserMedia inside the
         // WebView is refused on this device even with the permission held,
         // and the native recorder is the path already proven to work.
-        if (intent != null && ACTION_TOGGLE.equals(intent.getAction())) press();
+        if (intent != null && ACTION_TOGGLE.equals(intent.getAction())) press(true);
         return START_STICKY;
     }
 
@@ -162,10 +162,16 @@ public class HandsFreeService extends Service {
     // ---- press → record → send ----
 
     /** One press per intent: headsets and stacks often deliver a key twice. */
-    private void press() {
+    // Pressed on the screen: you see the button turn red and feel it, so the
+    // start and stop tones are only noise. From the headset, with the screen
+    // off, they are the only sign it heard you. Failures always sound.
+    private boolean fromScreen = false;
+
+    private void press(boolean screen) {
         long now = SystemClock.elapsedRealtime();
         if (now - lastPress < 800) return;
         lastPress = now;
+        fromScreen = screen;
         toggle();
     }
 
@@ -202,7 +208,7 @@ public class HandsFreeService extends Service {
             recording = true;
             recordingNow = true;
             status = "grabando";
-            tone(ToneGenerator.TONE_PROP_BEEP);
+            if (!fromScreen) tone(ToneGenerator.TONE_PROP_BEEP);
         } catch (Exception e) {
             recording = false;
             recordingNow = false;
@@ -231,7 +237,7 @@ public class HandsFreeService extends Service {
         }
         try { recorder.stop(); } catch (Exception e) { releaseRecorder(); wakeOff(); status = "grabación vacía"; tone(ToneGenerator.TONE_PROP_NACK); foreground("Grabación vacía", false); return; }
         releaseRecorder();
-        tone(ToneGenerator.TONE_PROP_ACK);        // heard you; now working
+        if (!fromScreen) tone(ToneGenerator.TONE_PROP_ACK);        // heard you; now working
         busy = true;
         status = "transcribiendo";
         foreground("Transcribiendo…", false);

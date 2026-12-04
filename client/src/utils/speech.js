@@ -261,14 +261,11 @@ export function playTone(uri) {
 }
 
 /**
- * The cues the companion app gives with its own tones, for the browser's
- * recorder: you hear that it started, that it stopped, and when it failed
- * (silence means it went).
- * Without them, dictating without looking (driving) is guesswork.
+ * The browser's recorder is always started by a tap on the screen, where the
+ * button itself shows it: only a failure gets a tone (silence means it went).
+ * The app keeps start and stop tones for its headset button.
  */
 const CUES = {
-  start: [[880, 140]],
-  stop: [[660, 120]],
   fail: [[330, 420]]
 };
 const cueCache = {};
