@@ -473,10 +473,9 @@ function TerminalView() {
     }
   }, [activeWindowId, activePanel, docVisible, panels, unseen]);
 
-  // Modo voz: step through the panes in modo conversación, across windows,
-  // in the order the windows and panes are laid out. The pane you land on
-  // says its name and state out loud (see ClaudeChatView), so this works
-  // without looking at the screen.
+  // Modo voz: the panes it can go to, for its large list. Grouped by window
+  // in layout order, like the phone's own list. The pane you land on says its
+  // name and state out loud (see ClaudeChatView).
   const voiceTargets = (() => {
     const order = windows.map(w => w.id);
     const at = (p) => { const i = order.indexOf(p.windowId || 'w1'); return i < 0 ? order.length : i; };
@@ -485,13 +484,22 @@ function TerminalView() {
     return panels.filter(p => p.chatView && p.terminalId && (claudeStatus[p.terminalId] || {}).claude)
       .map((p, i) => ({ p, i })).sort((a, b) => (at(a.p) - at(b.p)) || (a.i - b.i)).map(x => x.p);
   })();
+  const voiceStateOf = (p) => {
+    const cs = claudeStatus[p.terminalId] || {};
+    return cs.waiting ? 'waiting' : cs.busy ? 'busy' : 'idle';
+  };
   const voiceNav = {
-    total: voiceTargets.length,
-    go: (dir) => {
-      const n = voiceTargets.length;
-      if (n < 2) return;
-      const here = voiceTargets.findIndex(p => p.id === activePanel);
-      const next = voiceTargets[here < 0 ? (dir > 0 ? 0 : n - 1) : (here + dir + n) % n];
+    targets: voiceTargets.map(p => ({
+      id: p.id,
+      name: p.name || 'Conversación',
+      windowId: p.windowId || 'w1',
+      windowName: windows.length > 1 ? ((windows.find(w => w.id === (p.windowId || 'w1')) || {}).name || '') : '',
+      state: voiceStateOf(p),
+      here: p.id === activePanel
+    })),
+    goTo: (panelId) => {
+      const next = voiceTargets.find(p => p.id === panelId);
+      if (!next || next.id === activePanel) return;
       const cs = claudeStatus[next.terminalId] || {};
       const state = cs.waiting ? 'espera tu respuesta' : cs.busy ? 'trabajando' : 'lista';
       window.__muxtermVoiceArrive = { panelId: next.id, at: Date.now(), text: `${next.name || 'Conversación'}, ${state}.` };
@@ -500,6 +508,19 @@ function TerminalView() {
       setActivePanel(next.id);
     }
   };
+
+  // Modo voz is one switch for the device (ClaudeChatView keeps it). While it
+  // fills the pane in view, the special keys and the pill under it are of no
+  // use: tiny, and for typing into a terminal that is not there.
+  const [voiceOn, setVoiceOn] = useState(() => {
+    try { return localStorage.getItem('muxterm-voicemode') === '1'; } catch (e) { return false; }
+  });
+  useEffect(() => {
+    const onChange = (e) => setVoiceOn(!!e.detail);
+    window.addEventListener('muxterm-voicemode', onChange);
+    return () => window.removeEventListener('muxterm-voicemode', onChange);
+  }, []);
+  const voiceShown = voiceOn && voiceTargets.some(p => p.id === activePanel);
 
   // Jump to the pane a tray entry points at, restoring it if minimized.
   const goToTerminal = (terminalId) => {
@@ -1631,7 +1652,7 @@ function TerminalView() {
       </Box>
 
       {/* Mobile bottom bars - fixed */}
-      {isMobile && (
+      {isMobile && !voiceShown && (
         <Box
           sx={{
             flexShrink: 0,
@@ -1698,7 +1719,7 @@ function TerminalView() {
       )}
 
       {/* Phone: pill with the current window's panes; tap opens the list. */}
-      {isMobile && (panels.length + minimizedPanels.length) > 1 && !mobilePanelListOpen ? (() => {
+      {isMobile && !voiceShown && (panels.length + minimizedPanels.length) > 1 && !mobilePanelListOpen ? (() => {
         const here = panels.filter(p => (p.windowId || 'w1') === activeWindowId);
         const winName = windows.length > 1 ? ((windows.find(w => w.id === activeWindowId) || {}).name || '') : '';
         return (

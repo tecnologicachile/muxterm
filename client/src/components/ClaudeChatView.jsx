@@ -5,7 +5,7 @@ import { pathCandidates, resolvePaths, openPath } from '../utils/filePaths';
 import {
   ExpandMore as ExpandMoreIcon,
   ChevronRight as ChevronRightIcon,
-  ChevronLeft as ChevronLeftIcon,
+  ViewList as ListIcon,
   Terminal as TerminalIcon,
   Edit as EditIcon,
   Description as FileIcon,
@@ -866,12 +866,75 @@ function BigButton({ onClick, disabled, color, bg, border, children, title, sx }
   );
 }
 
+const PICK_STATE = {
+  waiting: { text: 'Espera tu respuesta', color: '#ffcc66' },
+  busy: { text: 'Trabajando', color: '#ffa726' },
+  idle: { text: 'Lista', color: '#8a8a8a' }
+};
+
+/**
+ * Modo voz's list of conversations: the phone's own list of panes, at a size
+ * that can be hit at a glance. Grouped by window, the one you are on marked,
+ * and scrolled to it on opening.
+ */
+function ConversationPicker({ targets, onPick, onClose }) {
+  const hereRef = useRef(null);
+  useEffect(() => { try { hereRef.current && hereRef.current.scrollIntoView({ block: 'center' }); } catch (e) {} }, []);
+  let lastWin = null;
+  return (
+    <Box sx={{ position: 'absolute', inset: 0, zIndex: 5, backgroundColor: '#060606', display: 'flex', flexDirection: 'column',
+      p: 1.5, gap: 1.5, paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexShrink: 0 }}>
+        <Box sx={{ flex: 1, color: '#ddd', fontSize: '22px', fontWeight: 700 }}>Ir a…</Box>
+        <Box component="button" type="button" onClick={() => { buzz(); onClose(); }} title="Volver sin cambiar"
+          sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.75, px: 2, height: 56, borderRadius: '14px',
+            color: '#ddd', backgroundColor: '#141414', border: '2px solid #333', fontSize: '19px', fontWeight: 600,
+            fontFamily: 'inherit', cursor: 'pointer' }}>
+          <CloseIcon sx={{ fontSize: 26 }} /> Cerrar
+        </Box>
+      </Box>
+      <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 1.25,
+        WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain' }}>
+        {targets.map(t => {
+          const st = PICK_STATE[t.state] || PICK_STATE.idle;
+          const head = t.windowName && t.windowId !== lastWin;
+          lastWin = t.windowId;
+          return (
+            <React.Fragment key={t.id}>
+              {head && (
+                <Box sx={{ color: '#6a6', fontSize: '14px', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase',
+                  pt: 1, px: 0.5 }}>{t.windowName}</Box>
+              )}
+              <Box component="button" type="button" ref={t.here ? hereRef : undefined}
+                onClick={() => { buzz(); onPick(t.id); }}
+                sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 1.5, minHeight: 76, px: 2, py: 1,
+                  borderRadius: '16px', textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit',
+                  color: '#eee', backgroundColor: t.here ? 'rgba(0,230,118,0.10)' : '#141414',
+                  border: `3px solid ${t.here ? '#00aa55' : '#2a2a2a'}`,
+                  WebkitTapHighlightColor: 'transparent', touchAction: 'manipulation',
+                  '&:active': { filter: 'brightness(1.4)' } }}>
+                <Box sx={{ width: 16, height: 16, borderRadius: '50%', backgroundColor: st.color, flexShrink: 0 }} />
+                <Box sx={{ minWidth: 0, flex: 1 }}>
+                  <Box sx={{ fontSize: '23px', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.name}</Box>
+                  <Box sx={{ fontSize: '16px', color: st.color }}>{t.here ? `Aquí · ${st.text}` : st.text}</Box>
+                </Box>
+              </Box>
+            </React.Fragment>
+          );
+        })}
+      </Box>
+    </Box>
+  );
+}
+
 // A phone on a dashboard mount lies on its side: short and wide. Then the
 // buttons go in a column on the left and the mic takes the right half.
 const SHORT = '@media (orientation: landscape) and (max-height: 520px)';
 
 export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
-  speaking, paused, onPlay, onPause, onStop, autoSpeak, onToggleAuto, link, speechError, onExit, onNav }) {
+  speaking, paused, onPlay, onPause, onStop, autoSpeak, onToggleAuto, link, speechError, onExit, pick }) {
+  const [picking, setPicking] = useState(false);
+  useEffect(() => { if (recording) setPicking(false); }, [recording]);
   const elapsed = working ? activityEs(activity, true) : '';
   const status = link === 'down' ? { text: 'Sin conexión', color: '#ffa726' }
     : recording ? { text: 'Grabando', color: '#ff5a5a' }
@@ -938,15 +1001,11 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
 
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 1.5, [SHORT]: { flexDirection: 'row' } }}>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, flexShrink: 0, [SHORT]: { width: '46%', minHeight: 0 } }}>
-      {onNav && (
-        <Box sx={{ display: 'flex', gap: 1.5, flexShrink: 0, height: 'clamp(56px, 9vh, 76px)', [SHORT]: { height: 52 } }}>
-          <BigButton onClick={() => onNav(-1)} disabled={recording} color="#ddd" bg="#141414" border="#333"
-            title="Ir a la conversación anterior" sx={{ fontSize: '19px', gap: 0.5 }}>
-            <ChevronLeftIcon sx={{ fontSize: 38 }} /> Anterior
-          </BigButton>
-          <BigButton onClick={() => onNav(1)} disabled={recording} color="#ddd" bg="#141414" border="#333"
-            title="Ir a la conversación siguiente" sx={{ fontSize: '19px', gap: 0.5 }}>
-            Siguiente <ChevronRightIcon sx={{ fontSize: 38 }} />
+      {pick && (
+        <Box sx={{ display: 'flex', flexShrink: 0, height: 'clamp(56px, 9vh, 76px)', [SHORT]: { height: 52 } }}>
+          <BigButton onClick={() => setPicking(true)} disabled={recording} color="#ddd" bg="#141414" border="#333"
+            title="Ir a otra conversación" sx={{ fontSize: '20px', gap: 1 }}>
+            <ListIcon sx={{ fontSize: 34 }} /> Conversaciones
           </BigButton>
         </Box>
       )}
@@ -1015,6 +1074,10 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
       )}
       </Box>
       </Box>
+      {picking && pick && (
+        <ConversationPicker targets={pick.targets} onClose={() => setPicking(false)}
+          onPick={(id) => { setPicking(false); pick.go(id); }} />
+      )}
     </Box>
   );
 }
@@ -1767,8 +1830,8 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     enqueueSpeech(arrive.text);
   }, [isActive, panelId, stopAll, enqueueSpeech]);
 
-  const voiceGo = voiceNav && voiceNav.total > 1
-    ? (dir) => { stopAll(); voiceNav.go(dir); }
+  const voicePick = voiceNav && voiceNav.targets.length > 1
+    ? { targets: voiceNav.targets, go: (id) => { if (id === panelId) return; stopAll(); voiceNav.goTo(id); } }
     : null;
 
   // Hand the native service what it needs to dictate into this conversation:
@@ -2385,7 +2448,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
           link={link}
           speechError={speechError}
           onExit={() => setVoice(false)}
-          onNav={voiceGo}
+          pick={voicePick}
         />
       )}
 
