@@ -35,8 +35,11 @@ const PHONE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.t
  * re-rendered for the press. This used to set React state on the same press
  * (for the shield over the panes), which re-rendered every pane of the
  * window, conversations included: the first moves were lost while that ran,
- * and the border lagged behind the hand. Now the press only flips a class on
- * <body>, which the shield and the handle colour follow in CSS.
+ * and the border lagged behind the hand. Now the press shows the shields of
+ * the window in view directly, and the handle colour follows the library's
+ * own attribute in CSS. (A class on <body> made the browser restyle the
+ * whole page, hidden windows included.) The freeze reads every size before
+ * writing any, and only in the group the border moves.
  *
  * And during the drag, each pane's content keeps the size it had: otherwise
  * every move re-flowed every conversation and refitted every terminal
@@ -50,33 +53,44 @@ export function installResize() {
   const css = document.createElement('style');
   css.textContent = `
     .mux-shield { display: none; position: absolute; inset: 0; z-index: 100; }
-    body.mux-resizing .mux-shield { display: block; cursor: col-resize; }
-    body.mux-resizing.mux-resizing-v .mux-shield { cursor: row-resize; }
-    body.mux-resizing { user-select: none; }
     [data-panel-resize-handle-id][data-resize-handle-active] { background-color: #555 !important; }
   `;
   document.head.appendChild(css);
   let frozen = null;
+  let shields = [];
   const end = () => {
     if (!frozen) return;
-    document.body.classList.remove('mux-resizing', 'mux-resizing-v');
+    for (const sh of shields) sh.style.display = '';
+    shields = [];
     for (const f of frozen) { f.el.style.width = f.w; f.el.style.height = f.h; }
     frozen = null;
   };
   const start = (handle) => {
     end();
+    // Only the panes this border moves: those in its own group. Every pane
+    // in the page (hidden windows too) was thirty and more of them.
+    const gid = handle.getAttribute('data-panel-group-id');
+    let group = null;
+    try { group = gid && document.querySelector(`[data-panel-group][data-panel-group-id="${CSS.escape(gid)}"]`); } catch (e) {}
+    const els = [...(group || document).querySelectorAll('[data-mux-body]')].map(b => b.firstElementChild).filter(Boolean);
+    // All the reads, then all the writes: a read after a write forces the
+    // browser to lay the whole page out again, once per pane.
+    const rects = els.map(el => el.getBoundingClientRect());
     frozen = [];
-    for (const body of document.querySelectorAll('[data-mux-body]')) {
-      const el = body.firstElementChild;
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      if (!r.width || !r.height) continue;
+    els.forEach((el, i) => {
+      const r = rects[i];
+      if (!r.width || !r.height) return;
       frozen.push({ el, w: el.style.width, h: el.style.height });
       el.style.width = r.width + 'px';
       el.style.height = r.height + 'px';
-    }
-    document.body.classList.add('mux-resizing');
-    if (handle.getAttribute('data-panel-group-direction') === 'vertical') document.body.classList.add('mux-resizing-v');
+    });
+    // Shields over every pane of the window in view (its outermost group):
+    // the pointer can wander off this group onto any iframe of the window.
+    let top = handle.closest('[data-panel-group]');
+    while (top && top.parentElement && top.parentElement.closest('[data-panel-group]')) top = top.parentElement.closest('[data-panel-group]');
+    const cursor = handle.getAttribute('data-panel-group-direction') === 'vertical' ? 'row-resize' : 'col-resize';
+    shields = top ? [...top.querySelectorAll('.mux-shield')] : [];
+    for (const sh of shields) { sh.style.cursor = cursor; sh.style.display = 'block'; }
   };
   document.addEventListener('mousedown', (e) => {
     const h = e.button === 0 && e.target.closest && e.target.closest('[data-panel-resize-handle-id]');
