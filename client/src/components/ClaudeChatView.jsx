@@ -18,6 +18,8 @@ import {
   VolumeUp as VolumeUpIcon,
   PlayArrow as PlayArrowIcon,
   Pause as PauseIcon,
+  Replay10 as Replay10Icon,
+  Forward10 as Forward10Icon,
   ContentCopy as CopyIcon,
   Check as CheckIcon,
   KeyboardArrowUp as ArrowUpIcon,
@@ -906,7 +908,10 @@ function ConversationPicker({ targets, onPick, onClose }) {
                   pt: 1, px: 0.5 }}>{t.windowName}</Box>
               )}
               <Box component="button" type="button" ref={t.here ? hereRef : undefined}
-                onClick={() => { buzz(); onPick(t.id); }}
+                // Not on to the pane around this view: it selects itself on a
+                // click, which put the old pane back in the same render (and,
+                // in another window, fell to that window's first pane).
+                onClick={(e) => { e.stopPropagation(); buzz(); onPick(t.id); }}
                 sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 1.5, minHeight: 76, px: 2, py: 1,
                   borderRadius: '16px', textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit',
                   color: '#eee', backgroundColor: t.here ? 'rgba(0,230,118,0.10)' : '#141414',
@@ -932,7 +937,7 @@ function ConversationPicker({ targets, onPick, onClose }) {
 const SHORT = '@media (orientation: landscape) and (max-height: 520px)';
 
 export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
-  speaking, paused, onPlay, onPause, onStop, autoSpeak, onToggleAuto, link, speechError, onExit, pick }) {
+  speaking, paused, onPlay, onPause, onStop, onSeek, autoSpeak, onToggleAuto, link, speechError, onExit, pick }) {
   const [picking, setPicking] = useState(false);
   useEffect(() => { if (recording) setPicking(false); }, [recording]);
   const elapsed = working ? activityEs(activity, true) : '';
@@ -946,7 +951,7 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
   // Three buttons in a row do not fit a phone held upright with the icon
   // beside the word: then the icon goes on top. On its side they are a column.
   const tight = speaking
-    ? { flexDirection: 'column', gap: 0.25, fontSize: '19px', px: 0.5, [SHORT]: { flexDirection: 'row', gap: 1.5, fontSize: '22px' } }
+    ? { flexDirection: 'column', gap: 0.25, fontSize: '19px', px: 0.5, [SHORT]: { flexDirection: 'row', gap: 1.5, fontSize: '22px', '& .MuiSvgIcon-root': { fontSize: '34px' } } }
     : {};
 
   // A phone on the dashboard must not go dark between one press and the
@@ -973,6 +978,23 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
       if (lock) lock.release().catch(() => {});
     };
   }, [active]);
+
+  // Ten seconds back or ahead, in a row of their own: five buttons do not fit
+  // the row above. Upright it goes under that row; on its side the left
+  // column is already full, so it goes over the mic.
+  const seekRow = (side) => speaking && onSeek && (
+    <Box sx={{ display: side ? 'none' : 'flex', gap: 1.5, flexShrink: 0, height: 'clamp(56px, 9vh, 76px)',
+      [SHORT]: { display: side ? 'flex' : 'none', height: 52 } }}>
+      <BigButton onClick={() => onSeek(-10)} color="#ddd" bg="#141414" border="#333"
+        title="Retroceder 10 segundos" sx={{ fontSize: '20px', gap: 1 }}>
+        <Replay10Icon sx={{ fontSize: 36 }} /> Atrás
+      </BigButton>
+      <BigButton onClick={() => onSeek(10)} color="#ddd" bg="#141414" border="#333"
+        title="Adelantar 10 segundos" sx={{ fontSize: '20px', gap: 1 }}>
+        Adelante <Forward10Icon sx={{ fontSize: 36 }} />
+      </BigButton>
+    </Box>
+  );
 
   return (
     <Box sx={{
@@ -1047,11 +1069,13 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
           </Box>
         </BigButton>
       </Box>
+      {seekRow(false)}
 
       </Box>
 
       {/* The rest of the screen is the mic: the one button pressed most. */}
       <Box sx={{ flex: 1, minHeight: 140, display: 'flex', flexDirection: 'column', gap: 1.5, [SHORT]: { minHeight: 0 } }}>
+      {seekRow(true)}
       {!recording ? (
         <BigButton onClick={() => onVoiceToggle(true)} disabled={!onVoiceToggle || !!waiting}
           color="#fff" bg="#0c3a20" border="#00aa55" title="Dictar un mensaje">
@@ -1777,6 +1801,24 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
 
   const togglePause = () => { if (pausedRef.current) resumeReading(); else pauseReading(); };
 
+  // Ten seconds back or ahead in the piece being read; a pause stays a pause.
+  // Back stops at the start of the piece (the ones before it are gone). Ahead
+  // past its end goes on to the next piece, or ends the reading after the
+  // last. Only once the piece is in the element (finishRef): while it
+  // downloads the element still holds the one before. The browser voice,
+  // the fallback, cannot seek.
+  const seekBy = useCallback((secs) => {
+    const a = audioRef.current;
+    if (!a || !finishRef.current || fallbackRef.current) return;
+    const d = a.duration;
+    const t = (a.currentTime || 0) + secs;
+    if (secs > 0 && isFinite(d) && t >= d - 0.25) {
+      if (queueRef.current.length) finishRef.current(); else stopAll();
+      return;
+    }
+    try { a.currentTime = Math.max(0, isFinite(d) ? Math.min(t, d) : t); } catch (e) {}
+  }, [stopAll]);
+
   // The phone's media controls (notification, lock screen) pause and resume
   // the reading like the buttons here; stop drops it.
   useEffect(() => {
@@ -1789,8 +1831,10 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       if (a && a.paused) a.play().catch(() => {});
     });
     set('stop', () => stopAll());
-    return () => { set('pause', null); set('play', null); set('stop', null); };
-  }, [autoSpeak, stopAll, pauseReading, resumeReading]);
+    set('seekbackward', (d) => seekBy(-((d && d.seekOffset) || 10)));
+    set('seekforward', (d) => seekBy((d && d.seekOffset) || 10));
+    return () => { set('pause', null); set('play', null); set('stop', null); set('seekbackward', null); set('seekforward', null); };
+  }, [autoSpeak, stopAll, pauseReading, resumeReading, seekBy]);
 
   const speakLast = () => {
     if (autoSpeakRef.current) keepAlive();   // this tap is a gesture: use it
@@ -2035,11 +2079,31 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
             {speaking && (
               <IconButton
                 size="small"
+                onClick={() => seekBy(-10)}
+                sx={{ padding: '3px', color: '#999', '&:hover': { color: '#00ff00' } }}
+                title="Retroceder 10 segundos"
+              >
+                <Replay10Icon sx={{ fontSize: 17 }} />
+              </IconButton>
+            )}
+            {speaking && (
+              <IconButton
+                size="small"
                 onClick={togglePause}
                 sx={{ padding: '3px', color: paused ? '#ffcc66' : '#00ff00', '&:hover': { color: '#00ff00' } }}
                 title={paused ? 'Seguir leyendo desde donde quedó' : 'Pausar la lectura'}
               >
                 {paused ? <PlayArrowIcon sx={{ fontSize: 17 }} /> : <PauseIcon sx={{ fontSize: 17 }} />}
+              </IconButton>
+            )}
+            {speaking && (
+              <IconButton
+                size="small"
+                onClick={() => seekBy(10)}
+                sx={{ padding: '3px', color: '#999', '&:hover': { color: '#00ff00' } }}
+                title="Adelantar 10 segundos"
+              >
+                <Forward10Icon sx={{ fontSize: 17 }} />
               </IconButton>
             )}
             <IconButton
@@ -2442,6 +2506,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
           paused={paused}
           onPlay={speakLast}
           onPause={togglePause}
+          onSeek={seekBy}
           onStop={() => stopAll()}
           autoSpeak={autoSpeak}
           onToggleAuto={toggleAutoSpeak}
