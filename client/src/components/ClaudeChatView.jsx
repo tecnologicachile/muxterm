@@ -2041,7 +2041,10 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
         px: 1.5, py: 0.6, borderBottom: '1px solid #222', flexShrink: 0,
         display: 'flex', alignItems: 'center', gap: 1, minWidth: 0
       }}>
-        <Box sx={{ color: '#00aa55', fontSize: '10px', fontWeight: 700, letterSpacing: '0.04em', flexShrink: 0 }}>
+        {/* Gives way first on a narrow phone, where the reading controls
+            (back, pause, ahead) would push the buttons out. */}
+        <Box sx={{ color: '#00aa55', fontSize: '10px', fontWeight: 700, letterSpacing: '0.04em', flexShrink: 1, minWidth: 0,
+          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           MODO CONVERSACIÓN
         </Box>
         {title && (
