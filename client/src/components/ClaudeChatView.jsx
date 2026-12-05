@@ -796,6 +796,15 @@ const authToken = () => { try { return localStorage.getItem('token') || ''; } ca
 const onPhone = () => typeof window !== 'undefined' && window.innerWidth <= 768 &&
   typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
 
+// Reading speed: one for the device, every conversation follows it. The
+// browser speeds the audio up without raising the pitch, and the audio is
+// the same (cached, paid once) at any speed.
+const SPEEDS = [0.9, 1, 1.15, 1.3, 1.5];
+const readSpeed = () => {
+  try { const r = parseFloat(localStorage.getItem('muxterm-voicespeed')); return SPEEDS.includes(r) ? r : 1; } catch (e) { return 1; }
+};
+const speedLabel = (r) => `${String(r).replace('.', ',')}×`;
+
 // The audio of the last pieces read, kept by their text and shared by every
 // conversation on the page: listening again (Escuchar, or Atrás into the
 // piece before) plays it from here instead of paying OpenAI for it twice.
@@ -957,7 +966,7 @@ const SHORT = '@media (orientation: landscape) and (max-height: 520px)';
 
 export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
   speaking, paused, onPlay, onPause, onStop, onSeek, autoSpeak, onToggleAuto, link, speechError, onExit, pick,
-  suggestion, onSendSuggestion, sendingSuggestion }) {
+  suggestion, onSendSuggestion, sendingSuggestion, rate, onCycleRate }) {
   const [picking, setPicking] = useState(false);
   useEffect(() => { if (recording) setPicking(false); }, [recording]);
   const elapsed = working ? activityEs(activity, true) : '';
@@ -1002,16 +1011,28 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
   // Ten seconds back or ahead, in a row of their own: five buttons do not fit
   // the row above. Upright it goes under that row; on its side the left
   // column is already full, so it goes over the mic.
+  // Three in the row with the speed: the arrow over the word; on its side
+  // (a short row) the arrows alone, which already show the 10.
+  const seekSx = { flexDirection: 'column', gap: 0, px: 0.5, fontSize: '15px', lineHeight: 1.1,
+    [SHORT]: { flexDirection: 'row', '& .mx-seek-word': { display: 'none' } } };
   const seekRow = (side) => speaking && onSeek && (
     <Box sx={{ display: side ? 'none' : 'flex', gap: 1.5, flexShrink: 0, height: 'clamp(56px, 9vh, 76px)',
       [SHORT]: { display: side ? 'flex' : 'none', height: 52 } }}>
       <BigButton onClick={() => onSeek(-10)} color="#ddd" bg="#141414" border="#333"
-        title="Retroceder 10 segundos" sx={{ fontSize: '20px', gap: 1 }}>
-        <Replay10Icon sx={{ fontSize: 36 }} /> Atrás
+        title="Retroceder 10 segundos" sx={seekSx}>
+        <Replay10Icon sx={{ fontSize: 30 }} /> <Box component="span" className="mx-seek-word">Atrás</Box>
       </BigButton>
+      {/* Each press, the next speed; after the fastest, the slowest. */}
+      {onCycleRate && (
+        <BigButton onClick={onCycleRate} color={rate === 1 ? '#ddd' : '#00e676'} bg="#141414" border={rate === 1 ? '#333' : '#00aa55'}
+          title="Velocidad de lectura: cada toque la cambia" sx={{ flex: 0.8, flexDirection: 'column', gap: 0, px: 0.5, lineHeight: 1.05 }}>
+          <Box component="span" sx={{ fontSize: '12px', fontWeight: 500, opacity: 0.75 }}>Velocidad</Box>
+          <Box component="span" sx={{ fontSize: '21px', fontWeight: 700 }}>{speedLabel(rate)}</Box>
+        </BigButton>
+      )}
       <BigButton onClick={() => onSeek(10)} color="#ddd" bg="#141414" border="#333"
-        title="Adelantar 10 segundos" sx={{ fontSize: '20px', gap: 1 }}>
-        Adelante <Forward10Icon sx={{ fontSize: 36 }} />
+        title="Adelantar 10 segundos" sx={seekSx}>
+        <Forward10Icon sx={{ fontSize: 30 }} /> <Box component="span" className="mx-seek-word">Adelante</Box>
       </BigButton>
     </Box>
   );
@@ -1363,6 +1384,26 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
   }, []);
   const autoSpeakRef = useRef(autoSpeak);
   useEffect(() => { autoSpeakRef.current = autoSpeak; }, [autoSpeak]);
+
+  const [rate, setRate] = useState(readSpeed);
+  const rateRef = useRef(rate);
+  const cycleRate = () => {
+    const next = SPEEDS[(SPEEDS.indexOf(rateRef.current) + 1) % SPEEDS.length];
+    try { localStorage.setItem('muxterm-voicespeed', String(next)); } catch (e) {}
+    try { window.dispatchEvent(new CustomEvent('muxterm-voicespeed', { detail: next })); } catch (e) {}
+  };
+  useEffect(() => {
+    const onChange = (e) => setRate(SPEEDS.includes(e.detail) ? e.detail : 1);
+    window.addEventListener('muxterm-voicespeed', onChange);
+    return () => window.removeEventListener('muxterm-voicespeed', onChange);
+  }, []);
+  // At once, on what is playing too. The default carries it over a new
+  // source: loading one resets the rate to the default.
+  useEffect(() => {
+    rateRef.current = rate;
+    const a = audioRef.current;
+    if (a) { try { a.defaultPlaybackRate = rate; a.playbackRate = rate; } catch (e) {} }
+  }, [rate]);
 
   const merge = useCallback((incoming) => {
     setEvents(prev => foldEvents(prev.slice(), incoming, orphansRef.current, setTitle).slice(-MAX_THREAD));
@@ -1765,7 +1806,9 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       if (queueRef.current[0]) fetchFor(queueRef.current[0]);
       a.loop = false;
       a.volume = 1;
+      try { a.preservesPitch = true; a.defaultPlaybackRate = rateRef.current; } catch (e) {}
       a.src = url;
+      try { a.playbackRate = rateRef.current; } catch (e) {}
       // Come back to from the piece after it (Atrás): start that far from its end.
       if (item.fromEnd) {
         const back = item.fromEnd;
@@ -1824,7 +1867,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
         fallbackRef.current = true;
         try { audioRef.current.pause(); } catch (err) {}
         await new Promise((resolve) => {
-          speak(item.text, { onEnd: resolve, onError: resolve });
+          speak(item.text, { onEnd: resolve, onError: resolve, rate: rateRef.current });
           if (pausedRef.current) setTimeout(() => { try { window.speechSynthesis.pause(); } catch (err) {} }, 0);
         });
         fallbackRef.current = false;
@@ -2253,6 +2296,19 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
                 <Forward10Icon sx={{ fontSize: 17 }} />
               </IconButton>
             )}
+            {speaking && (
+              <Box
+                onClick={cycleRate}
+                title="Velocidad de lectura: cada clic la cambia"
+                sx={{
+                  cursor: 'pointer', userSelect: 'none', px: 0.5, py: '1px', borderRadius: 1, fontSize: '10px', fontWeight: 700,
+                  minWidth: 30, textAlign: 'center', border: `1px solid ${rate === 1 ? '#3a3a3a' : '#00aa55'}`,
+                  color: rate === 1 ? '#999' : '#00ff00', '&:hover': { borderColor: '#00aa55', color: '#00ff00' }
+                }}
+              >
+                {speedLabel(rate)}
+              </Box>
+            )}
             <IconButton
               size="small"
               onClick={speakLast}
@@ -2664,6 +2720,8 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
           suggestion={suggestion && suggestion !== sugSent ? suggestion : ''}
           onSendSuggestion={sendSuggestion}
           sendingSuggestion={sugSending}
+          rate={rate}
+          onCycleRate={cycleRate}
         />
       )}
 

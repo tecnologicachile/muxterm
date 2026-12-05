@@ -74,7 +74,7 @@ export function speechSupported() {
  * Long utterances get cut off partway through in several browsers, so the text
  * is queued sentence by sentence; `onEnd` fires once the last chunk finishes.
  */
-export function speak(text, { onEnd, onError, queue = false } = {}) {
+export function speak(text, { onEnd, onError, queue = false, rate = 1 } = {}) {
   if (!speechSupported()) { if (onError) onError(new Error('sin soporte de voz')); return; }
   const clean = String(text || '').trim();
   if (!clean) { if (onEnd) onEnd(); return; }
@@ -96,7 +96,7 @@ export function speak(text, { onEnd, onError, queue = false } = {}) {
       const u = new SpeechSynthesisUtterance(chunk);
       if (voice) u.voice = voice;
       u.lang = (voice && voice.lang) || 'es-ES';
-      u.rate = 1.05;
+      u.rate = 1.05 * rate;   // the reading speed chosen for the server's voice
       u.onstart = () => { started = true; };
       if (i === chunks.length - 1 && onEnd) u.onend = onEnd;
       if (onError) u.onerror = (e) => { if (e && e.error !== 'interrupted') onError(e); };
