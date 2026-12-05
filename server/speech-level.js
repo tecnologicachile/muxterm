@@ -10,10 +10,13 @@ const { spawn } = require('child_process');
  */
 
 const RATE = 24000;            // OpenAI's raw format: 24 kHz, 16-bit, mono
-const TARGET_DB = -23;         // tts-1 "nova" measured -26.6 to -29.3 dBFS
-const MAX_BOOST_DB = 12;       // never lift a near-silent piece into noise
+// tts-1 "nova" arrives at -24 to -29 dBFS. -16 is loud for a phone in a car;
+// on real replies the limiter then touches at most 0.25% of the samples.
+const TARGET_DB = -16;
+const MAX_BOOST_DB = 15;       // never lift a near-silent piece into noise
 const MAX_CUT_DB = -12;
 const KNEE = 0.7;              // above this the limiter bends peaks down
+const CEIL = 0.94;             // ...toward -0.5 dBFS: the mp3 decoder overshoots a little
 
 /**
  * Speech level in dBFS: the mean power of 50 ms frames, gated like EBU R128
@@ -55,8 +58,8 @@ function level(pcm) {
     let v = (samples[i] / 32768) * g;
     const a = v < 0 ? -v : v;
     if (a > KNEE) {
-      // Soft knee: bends toward full scale and never reaches it.
-      const bent = KNEE + (1 - KNEE) * Math.tanh((a - KNEE) / (1 - KNEE));
+      // Soft knee: bends toward the ceiling and never reaches it.
+      const bent = KNEE + (CEIL - KNEE) * Math.tanh((a - KNEE) / (CEIL - KNEE));
       v = v < 0 ? -bent : bent;
       limited++;
     }
