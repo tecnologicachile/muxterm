@@ -28,6 +28,66 @@ import { cue } from '../utils/speech';
 // "9 min", "2 h", "35 s": how long something has been going on.
 const PHONE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
 
+/*
+ * Dragging a border between panes.
+ *
+ * The resize library only starts listening to the mouse after React has
+ * re-rendered for the press. This used to set React state on the same press
+ * (for the shield over the panes), which re-rendered every pane of the
+ * window, conversations included: the first moves were lost while that ran,
+ * and the border lagged behind the hand. Now the press only flips a class on
+ * <body>, which the shield and the handle colour follow in CSS.
+ *
+ * And during the drag, each pane's content keeps the size it had: otherwise
+ * every move re-flowed every conversation and refitted every terminal
+ * (hidden ones under modo conversación too). It all fits once on release.
+ * One set of listeners for the page, however many windows are mounted.
+ */
+let resizeInstalled = false;
+export function installResize() {
+  if (resizeInstalled || typeof document === 'undefined') return;
+  resizeInstalled = true;
+  const css = document.createElement('style');
+  css.textContent = `
+    .mux-shield { display: none; position: absolute; inset: 0; z-index: 100; }
+    body.mux-resizing .mux-shield { display: block; cursor: col-resize; }
+    body.mux-resizing.mux-resizing-v .mux-shield { cursor: row-resize; }
+    body.mux-resizing { user-select: none; }
+    [data-panel-resize-handle-id][data-resize-handle-active] { background-color: #555 !important; }
+  `;
+  document.head.appendChild(css);
+  let frozen = null;
+  const end = () => {
+    if (!frozen) return;
+    document.body.classList.remove('mux-resizing', 'mux-resizing-v');
+    for (const f of frozen) { f.el.style.width = f.w; f.el.style.height = f.h; }
+    frozen = null;
+  };
+  const start = (handle) => {
+    end();
+    frozen = [];
+    for (const body of document.querySelectorAll('[data-mux-body]')) {
+      const el = body.firstElementChild;
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      frozen.push({ el, w: el.style.width, h: el.style.height });
+      el.style.width = r.width + 'px';
+      el.style.height = r.height + 'px';
+    }
+    document.body.classList.add('mux-resizing');
+    if (handle.getAttribute('data-panel-group-direction') === 'vertical') document.body.classList.add('mux-resizing-v');
+  };
+  document.addEventListener('mousedown', (e) => {
+    const h = e.button === 0 && e.target.closest && e.target.closest('[data-panel-resize-handle-id]');
+    if (h) start(h);
+  }, true);
+  document.addEventListener('mouseup', end, true);
+  // Released outside the page: no mouseup ever comes.
+  document.addEventListener('mousemove', (e) => { if (frozen && e.buttons === 0) end(); }, true);
+  window.addEventListener('blur', end);
+}
+
 function agoShort(ts) {
   const s = Math.max(0, Math.round((Date.now() - Date.parse(ts || '')) / 1000));
   if (!isFinite(s)) return '';
@@ -393,34 +453,19 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
     return () => window.removeEventListener('resize', checkMobile);
   }, []);
   
-  // Overlay to block panel content during resize (prevents lag from iframes/canvas)
-  const [isResizing, setIsResizing] = useState(false);
-  useEffect(() => {
-    const onMouseDown = (e) => {
-      if (e.target.closest('[data-panel-resize-handle-id]')) setIsResizing(true);
-    };
-    const onMouseUp = () => {
-      if (isResizing) setIsResizing(false);
-    };
-    document.addEventListener('mousedown', onMouseDown);
-    document.addEventListener('mouseup', onMouseUp);
-    return () => {
-      document.removeEventListener('mousedown', onMouseDown);
-      document.removeEventListener('mouseup', onMouseUp);
-    };
-  }, [isResizing]);
+  // Resizing: see installResize above (no React state on the press).
+  useEffect(() => { installResize(); }, []);
 
-  // The overlay above goes up for a drag or a resize and must come down when
-  // it ends, even when the usual signal never arrives. Dropping a pane on
-  // another window's tab moves it out of this window, so its header is gone
-  // before its dragend fires, and dragend is never seen here: every other
-  // pane in this window stayed covered (no hand on the headers, no mouse in
-  // the terminals) until a reload. A mouse released outside the page never
-  // sends mouseup either. Any drop, any dragend, the mouse moving with no
-  // button held, or the page losing focus: the gesture is over.
+  // The overlay for a pane being dragged must come down when the drag ends,
+  // even when the usual signal never arrives. Dropping a pane on another
+  // window's tab moves it out of this window, so its header is gone before
+  // its dragend fires, and dragend is never seen here: every other pane in
+  // this window stayed covered (no hand on the headers, no mouse in the
+  // terminals) until a reload. Any drop, any dragend, the mouse moving with
+  // no button held, or the page losing focus: the drag is over.
   useEffect(() => {
-    if (!dragPanelId && !isResizing) return undefined;
-    const clear = () => { setDragPanelId(null); setDragOverPanelId(null); setIsResizing(false); };
+    if (!dragPanelId) return undefined;
+    const clear = () => { setDragPanelId(null); setDragOverPanelId(null); };
     // After the drop's own handlers, which still need dragPanelId.
     const later = () => setTimeout(clear, 0);
     const onMove = (e) => { if (e.buttons === 0) clear(); };
@@ -434,7 +479,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       document.removeEventListener('mousemove', onMove, true);
       window.removeEventListener('blur', clear);
     };
-  }, [dragPanelId, isResizing]);
+  }, [dragPanelId]);
 
   // Maximized panel state
   const [maximizedPanel, setMaximizedPanel] = useState(null);
@@ -498,7 +543,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
   const hStyle = (dir) => ({
     width: dir === 'h' ? '6px' : undefined,
     height: dir === 'v' ? '6px' : undefined,
-    backgroundColor: isResizing ? '#555' : '#333',
+    backgroundColor: '#333',
     cursor: dir === 'h' ? 'col-resize' : 'row-resize',
     transition: 'background-color 0.15s'
   });
@@ -545,11 +590,13 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
         }}
         onClick={() => onPanelSelect(panel.id)}
       >
-        {/* Overlay - blocks iframe/canvas mouse capture during resize or drag */}
-        {(isResizing || (dragPanelId && dragPanelId !== panel.id)) && (
+        {/* Shields: keep iframes and canvases from taking the mouse during a
+            resize (shown by CSS, see installResize) or a pane drag. */}
+        <div className="mux-shield" />
+        {dragPanelId && dragPanelId !== panel.id && (
           <div style={{
             position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-            zIndex: 100, cursor: isResizing ? 'col-resize' : 'default'
+            zIndex: 100, cursor: 'default'
           }} />
         )}
         {/* The header carries the session's state as a faint tint: green
@@ -884,7 +931,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
           </Box>
         </Box>
         ); })()}
-        <Box sx={{ flexGrow: 1, overflow: 'hidden' }}>
+        <Box data-mux-body sx={{ flexGrow: 1, overflow: 'hidden' }}>
           {panel.type === 'sftp' ? (
             <SftpViewer
               key={`sftp-${panel.id}`}
