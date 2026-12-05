@@ -473,6 +473,34 @@ function TerminalView() {
     }
   }, [activeWindowId, activePanel, docVisible, panels, unseen]);
 
+  // Modo voz: step through the panes in modo conversación, across windows,
+  // in the order the windows and panes are laid out. The pane you land on
+  // says its name and state out loud (see ClaudeChatView), so this works
+  // without looking at the screen.
+  const voiceTargets = (() => {
+    const order = windows.map(w => w.id);
+    const at = (p) => { const i = order.indexOf(p.windowId || 'w1'); return i < 0 ? order.length : i; };
+    // Only where the conversation actually shows: modo conversación on and
+    // Claude running (if it exited, the pane is a plain terminal).
+    return panels.filter(p => p.chatView && p.terminalId && (claudeStatus[p.terminalId] || {}).claude)
+      .map((p, i) => ({ p, i })).sort((a, b) => (at(a.p) - at(b.p)) || (a.i - b.i)).map(x => x.p);
+  })();
+  const voiceNav = {
+    total: voiceTargets.length,
+    go: (dir) => {
+      const n = voiceTargets.length;
+      if (n < 2) return;
+      const here = voiceTargets.findIndex(p => p.id === activePanel);
+      const next = voiceTargets[here < 0 ? (dir > 0 ? 0 : n - 1) : (here + dir + n) % n];
+      const cs = claudeStatus[next.terminalId] || {};
+      const state = cs.waiting ? 'espera tu respuesta' : cs.busy ? 'trabajando' : 'lista';
+      window.__muxtermVoiceArrive = { panelId: next.id, at: Date.now(), text: `${next.name || 'Conversación'}, ${state}.` };
+      const win = next.windowId || 'w1';
+      if (win !== activeWindowId) setActiveWindowId(win);
+      setActivePanel(next.id);
+    }
+  };
+
   // Jump to the pane a tray entry points at, restoring it if minimized.
   const goToTerminal = (terminalId) => {
     const panel = panels.find(p => p.terminalId === terminalId);
@@ -1563,6 +1591,7 @@ function TerminalView() {
              activePanel={activePanel}
              claudeStatus={claudeStatus}
              unseen={unseen}
+             voiceNav={voiceNav}
                   onPanelSelect={setActivePanel}
                   onPanelClose={handleClosePanel}
                   onRenamePanel={handleRenamePanel}

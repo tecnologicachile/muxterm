@@ -36,7 +36,7 @@ function agoShort(ts) {
   return `${Math.round(s / 3600)} h`;
 }
 
-function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerminalCreated, onRenamePanel, onMinimizePanel, onReorderPanels, onSftpPathChange, onPanelSettings, onPanelChatView, windowId, onPanelDragStart, onPanelDragEnd, claudeStatus = {}, unseen = {} }) {
+function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerminalCreated, onRenamePanel, onMinimizePanel, onReorderPanels, onSftpPathChange, onPanelSettings, onPanelChatView, windowId, onPanelDragStart, onPanelDragEnd, claudeStatus = {}, unseen = {}, voiceNav = null }) {
   const saveKey = (suffix) => windowId ? `muxterm-${windowId}-${suffix}` : undefined;
   const { socket } = useSocket();
 
@@ -896,6 +896,9 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
               <Box sx={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
                 <ClaudeChatView
                   terminalId={panel.terminalId}
+                  panelId={panel.id}
+                  panelName={panel.name}
+                  voiceNav={voiceNav}
                   isActive={isActive}
                   onNeedsTerminal={() => goToTerminal(panel.id)}
                   recording={recordingPanelId === panel.id}

@@ -5,6 +5,7 @@ import { pathCandidates, resolvePaths, openPath } from '../utils/filePaths';
 import {
   ExpandMore as ExpandMoreIcon,
   ChevronRight as ChevronRightIcon,
+  ChevronLeft as ChevronLeftIcon,
   Terminal as TerminalIcon,
   Edit as EditIcon,
   Description as FileIcon,
@@ -870,7 +871,7 @@ function BigButton({ onClick, disabled, color, bg, border, children, title, sx }
 const SHORT = '@media (orientation: landscape) and (max-height: 520px)';
 
 export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
-  speaking, paused, onPlay, onPause, onStop, autoSpeak, onToggleAuto, link, speechError, onExit }) {
+  speaking, paused, onPlay, onPause, onStop, autoSpeak, onToggleAuto, link, speechError, onExit, onNav }) {
   const elapsed = working ? activityEs(activity, true) : '';
   const status = link === 'down' ? { text: 'Sin conexión', color: '#ffa726' }
     : recording ? { text: 'Grabando', color: '#ff5a5a' }
@@ -919,7 +920,7 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, flexShrink: 0 }}>
         <Box sx={{ minWidth: 0, flex: 1 }}>
           <Box sx={{ color: '#00aa55', fontSize: '12px', fontWeight: 700, letterSpacing: '0.05em' }}>MODO VOZ</Box>
-          <Box sx={{ color: '#666', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</Box>
+          <Box sx={{ color: '#bbb', fontSize: '17px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</Box>
         </Box>
         {working && (
           <Box component="button" type="button" onClick={() => { buzz(); onInterrupt(); }} title="Detener a Claude, como Esc en el terminal"
@@ -937,6 +938,18 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
 
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 1.5, [SHORT]: { flexDirection: 'row' } }}>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, flexShrink: 0, [SHORT]: { width: '46%', minHeight: 0 } }}>
+      {onNav && (
+        <Box sx={{ display: 'flex', gap: 1.5, flexShrink: 0, height: 'clamp(56px, 9vh, 76px)', [SHORT]: { height: 52 } }}>
+          <BigButton onClick={() => onNav(-1)} disabled={recording} color="#ddd" bg="#141414" border="#333"
+            title="Ir a la conversación anterior" sx={{ fontSize: '19px', gap: 0.5 }}>
+            <ChevronLeftIcon sx={{ fontSize: 38 }} /> Anterior
+          </BigButton>
+          <BigButton onClick={() => onNav(1)} disabled={recording} color="#ddd" bg="#141414" border="#333"
+            title="Ir a la conversación siguiente" sx={{ fontSize: '19px', gap: 0.5 }}>
+            Siguiente <ChevronRightIcon sx={{ fontSize: 38 }} />
+          </BigButton>
+        </Box>
+      )}
       <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.5, py: 0.5,
         color: status.color, fontSize: '28px', fontWeight: 700, textAlign: 'center', [SHORT]: { fontSize: '22px', py: 0 } }}>
         {(working || link === 'down') && !recording && !speaking && <CircularProgress size={26} sx={{ color: status.color, flexShrink: 0 }} />}
@@ -1008,7 +1021,7 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
 
 /* ---------- main view ---------- */
 
-export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, recording, onVoiceToggle }) {
+export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNav, isActive, onNeedsTerminal, recording, onVoiceToggle }) {
   const { socket } = useSocket();
   const [events, setEvents] = useState([]);
   const [error, setError] = useState('');
@@ -1166,10 +1179,18 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
   const [voiceMode, setVoiceMode] = useState(() => {
     try { return localStorage.getItem('muxterm-voicemode') === '1'; } catch (e) { return false; }
   });
+  // One switch for the whole device: every conversation on screen follows
+  // it, and the ones opened later read it on mounting.
   const setVoice = (on) => {
     try { localStorage.setItem('muxterm-voicemode', on ? '1' : '0'); } catch (e) {}
     setVoiceMode(on);
+    try { window.dispatchEvent(new CustomEvent('muxterm-voicemode', { detail: on })); } catch (e) {}
   };
+  useEffect(() => {
+    const onChange = (e) => setVoiceMode(!!e.detail);
+    window.addEventListener('muxterm-voicemode', onChange);
+    return () => window.removeEventListener('muxterm-voicemode', onChange);
+  }, []);
   const autoSpeakRef = useRef(autoSpeak);
   useEffect(() => { autoSpeakRef.current = autoSpeak; }, [autoSpeak]);
 
@@ -1735,6 +1756,20 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
   };
 
   useEffect(() => { enqueueSpeechRef.current = enqueueSpeech; }, [enqueueSpeech]);
+
+  // Landed here from Anterior/Siguiente: say where you are, since the screen
+  // is not being read. Runs on mounting too (another window mounts fresh).
+  useEffect(() => {
+    const arrive = window.__muxtermVoiceArrive;
+    if (!isActive || !arrive || arrive.panelId !== panelId || Date.now() - arrive.at > 20000) return;
+    window.__muxtermVoiceArrive = null;
+    stopAll();
+    enqueueSpeech(arrive.text);
+  }, [isActive, panelId, stopAll, enqueueSpeech]);
+
+  const voiceGo = voiceNav && voiceNav.total > 1
+    ? (dir) => { stopAll(); voiceNav.go(dir); }
+    : null;
 
   // Hand the native service what it needs to dictate into this conversation:
   // the auth token and which terminal this view is on. The last mounted view
@@ -2332,7 +2367,7 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
 
       {voiceMode && (
         <VoiceMode
-          title={title}
+          title={panelName || title}
           active={!!isActive}
           recording={recording}
           onVoiceToggle={onVoiceToggle}
@@ -2350,6 +2385,7 @@ export default function ClaudeChatView({ terminalId, isActive, onNeedsTerminal, 
           link={link}
           speechError={speechError}
           onExit={() => setVoice(false)}
+          onNav={voiceGo}
         />
       )}
 
