@@ -937,7 +937,8 @@ function ConversationPicker({ targets, onPick, onClose }) {
 const SHORT = '@media (orientation: landscape) and (max-height: 520px)';
 
 export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
-  speaking, paused, onPlay, onPause, onStop, onSeek, autoSpeak, onToggleAuto, link, speechError, onExit, pick }) {
+  speaking, paused, onPlay, onPause, onStop, onSeek, autoSpeak, onToggleAuto, link, speechError, onExit, pick,
+  suggestion, onSendSuggestion, sendingSuggestion }) {
   const [picking, setPicking] = useState(false);
   useEffect(() => { if (recording) setPicking(false); }, [recording]);
   const elapsed = working ? activityEs(activity, true) : '';
@@ -993,6 +994,30 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
         title="Adelantar 10 segundos" sx={{ fontSize: '20px', gap: 1 }}>
         Adelante <Forward10Icon sx={{ fontSize: 36 }} />
       </BigButton>
+    </Box>
+  );
+
+  // Claude Code's suggested next prompt, large, with one button that sends
+  // it as it is. Only while nothing else is going on: not recording, not
+  // reading (that row is taken), Claude neither working nor asking. Upright
+  // it goes under the buttons; on its side, over the mic.
+  const showSuggestion = !!suggestion && !!onSendSuggestion && !recording && !speaking && !waiting && !working;
+  const suggestionCard = (side) => showSuggestion && (
+    <Box sx={{ display: side ? 'none' : 'flex', flexDirection: 'column', gap: 1, flexShrink: 0, p: 1.25, borderRadius: '18px',
+      backgroundColor: '#0d0d0d', border: '2px dashed #3a3a3a', [SHORT]: { display: side ? 'flex' : 'none', p: 1, gap: 0.75 } }}>
+      <Box sx={{ minWidth: 0 }}>
+        <Box sx={{ color: '#888', fontSize: '14px', fontWeight: 700 }}>Claude sugiere</Box>
+        <Box sx={{ color: '#ddd', fontSize: '19px', lineHeight: 1.25, overflow: 'hidden', display: '-webkit-box',
+          WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', wordBreak: 'break-word', [SHORT]: { fontSize: '17px', WebkitLineClamp: 1 } }}>
+          «{suggestion}»
+        </Box>
+      </Box>
+      <Box sx={{ display: 'flex', height: 54, flexShrink: 0, [SHORT]: { height: 46 } }}>
+        <BigButton onClick={() => onSendSuggestion(suggestion)} disabled={!!sendingSuggestion} color="#00e676"
+          bg="rgba(0,230,118,0.12)" border="#00aa55" title="Enviar la sugerencia tal cual" sx={{ fontSize: '20px', gap: 1 }}>
+          <SendIcon sx={{ fontSize: 28 }} /> {sendingSuggestion ? 'Enviando…' : 'Enviar sugerencia'}
+        </BigButton>
+      </Box>
     </Box>
   );
 
@@ -1070,12 +1095,14 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
         </BigButton>
       </Box>
       {seekRow(false)}
+      {suggestionCard(false)}
 
       </Box>
 
       {/* The rest of the screen is the mic: the one button pressed most. */}
       <Box sx={{ flex: 1, minHeight: 140, display: 'flex', flexDirection: 'column', gap: 1.5, [SHORT]: { minHeight: 0 } }}>
       {seekRow(true)}
+      {suggestionCard(true)}
       {!recording ? (
         <BigButton onClick={() => onVoiceToggle(true)} disabled={!onVoiceToggle || !!waiting}
           color="#fff" bg="#0c3a20" border="#00aa55" title="Dictar un mensaje">
@@ -1134,6 +1161,12 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
   const fallbackRef = useRef(false);
   const [speechError, setSpeechError] = useState('');
   const [suggestion, setSuggestion] = useState('');
+  // Counts the replies that arrive live (not a history): the suggestion is
+  // read out once after one, never for one already on screen on opening.
+  const [replyTick, setReplyTick] = useState(0);
+  const sugOwedRef = useRef(false);
+  const [sugSending, setSugSending] = useState(false);
+  const [sugSent, setSugSent] = useState('');
   // A tool permission prompt read off the terminal screen, answered from here
   // by sending its number to the pane.
   const [permission, setPermission] = useState(null);
@@ -1586,6 +1619,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       }
       const toRead = repliesToRead(fresh, { backlog: !!payload.backlog, primed: primedRef.current, sameFile });
       if (payload.backlog) primedRef.current = true;
+      if (toRead.length) { sugOwedRef.current = true; setReplyTick(n => n + 1); }
       // No visibility check: reading with the screen off is the point, and
       // the audio element is what makes it possible.
       if (autoSpeakRef.current) {
@@ -2021,6 +2055,45 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     setAnswering(false); setAnswerFailed(false);
   }, [pickerKey]);
 
+
+  // Modo voz with AUTO on, in the pane in view: after a reply, Claude
+  // Code's suggestion is read too ("Claude sugiere: …"), behind the reply in
+  // the same queue. Once per reply: the screen it is read from flickers.
+  useEffect(() => {
+    if (!suggestion || !sugOwedRef.current) return;
+    // A reply that came with modo voz or AUTO off owes nothing: switching
+    // them on later must not read out an old suggestion.
+    if (!voiceMode || !autoSpeakRef.current) { sugOwedRef.current = false; return; }
+    if (!isActive || working || waiting) return;
+    sugOwedRef.current = false;
+    const t = toSpeech(suggestion);
+    if (t) enqueueSpeech(`Claude sugiere: ${t}`);
+  }, [suggestion, replyTick, voiceMode, isActive, working, waiting, enqueueSpeech]);
+
+  // Gone from the screen (Claude took it, or you typed): the card may come
+  // back for the next one, even with the same words.
+  useEffect(() => { if (!suggestion || working) setSugSent(''); }, [suggestion, working]);
+
+  const sendSuggestion = async (text) => {
+    if (!text || sugSending || !terminalId) return;
+    stopAll();
+    setSugSending(true);
+    try {
+      const r = await fetch('/api/claude/send', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken()}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ terminalId, text })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.status !== 'ok') throw new Error(d.message || 'No se pudo enviar la sugerencia');
+      setSugSent(text);
+      stickRef.current = true;
+    } catch (e) {
+      setSpeechError(e.message && e.message !== 'Failed to fetch' ? e.message : 'Error de red al enviar la sugerencia');
+      setTimeout(() => setSpeechError(''), 6000);
+    }
+    setSugSending(false);
+  };
 
   const curHit = found && found.hits[hitAt];
   const searchCount = searching ? null
@@ -2517,6 +2590,9 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
           speechError={speechError}
           onExit={() => setVoice(false)}
           pick={voicePick}
+          suggestion={suggestion && suggestion !== sugSent ? suggestion : ''}
+          onSendSuggestion={sendSuggestion}
+          sendingSuggestion={sugSending}
         />
       )}
 
