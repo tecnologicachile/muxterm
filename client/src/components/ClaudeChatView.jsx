@@ -19,6 +19,7 @@ import {
   PlayArrow as PlayArrowIcon,
   Pause as PauseIcon,
   Replay10 as Replay10Icon,
+  Undo as UndoIcon,
   Forward10 as Forward10Icon,
   ContentCopy as CopyIcon,
   Check as CheckIcon,
@@ -795,15 +796,33 @@ const authToken = () => { try { return localStorage.getItem('token') || ''; } ca
 const onPhone = () => typeof window !== 'undefined' && window.innerWidth <= 768 &&
   typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
 
+// The audio of the last pieces read, kept by their text and shared by every
+// conversation on the page: listening again (Escuchar, or Atrás into the
+// piece before) plays it from here instead of paying OpenAI for it twice.
+// The oldest goes when a seventeenth comes in.
+const SPEECH_KEEP = 16;
+const speechCache = new Map();   // text -> Promise<object URL>, oldest first
+const speechAudio = (text) => {
+  let p = speechCache.get(text);
+  if (p) { speechCache.delete(text); speechCache.set(text, p); return p; }
+  p = fetchSpeechUrl(text, authToken());
+  speechCache.set(text, p);
+  // A failure is not kept (the next try asks again), and a piece dropped by
+  // "stop" must not raise unhandled.
+  p.catch(() => { if (speechCache.get(text) === p) speechCache.delete(text); });
+  while (speechCache.size > SPEECH_KEEP) {
+    const [oldText, old] = speechCache.entries().next().value;
+    speechCache.delete(oldText);
+    old.then((u) => { try { URL.revokeObjectURL(u); } catch (e) {} }, () => {});
+  }
+  return p;
+};
+
 // A queued piece of a reply starts its download once, the first time it is
 // needed: while the piece before it plays, so the next one is ready at the end.
-const fetchFor = (item) => {
-  if (!item.url) {
-    item.url = fetchSpeechUrl(item.text, authToken());
-    item.url.catch(() => {});   // a piece dropped by "stop" must not raise unhandled
-  }
-  return item.url;
-};
+// Always through the cache, never a URL kept on the item: one evicted while
+// the piece waited in the queue is revoked, and would play as silence.
+const fetchFor = (item) => speechAudio(item.text);
 
 // Inside the companion app the native service owns the media session, the
 // keep-alive and the headset button; the page must not compete for them.
@@ -854,7 +873,7 @@ function BigButton({ onClick, disabled, color, bg, border, children, title, sx }
       type="button"
       title={title}
       disabled={disabled}
-      onClick={() => { buzz(); onClick(); }}
+      onClick={(e) => { buzz(); onClick(e); }}
       sx={{
         flex: 1, minWidth: 0, minHeight: 0, borderRadius: '18px', cursor: 'pointer', fontFamily: 'inherit',
         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.5,
@@ -1058,11 +1077,28 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 1.5, [SHORT]: { flexDirection: 'row' } }}>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, flexShrink: 0, [SHORT]: { width: '46%', minHeight: 0 } }}>
       {pick && (
-        <Box sx={{ display: 'flex', flexShrink: 0, height: 'clamp(56px, 9vh, 76px)', [SHORT]: { height: 52 } }}>
+        <Box sx={{ display: 'flex', gap: 1.5, flexShrink: 0, height: 'clamp(56px, 9vh, 76px)', [SHORT]: { height: 52 } }}>
           <BigButton onClick={() => setPicking(true)} disabled={recording} color="#ddd" bg="#141414" border="#333"
-            title="Ir a otra conversación" sx={{ fontSize: '20px', gap: 1 }}>
-            <ListIcon sx={{ fontSize: 34 }} /> Conversaciones
+            title="Ir a otra conversación"
+            sx={pick.back ? { fontSize: '18px', gap: 0.75, px: 0.5 } : { fontSize: '20px', gap: 1 }}>
+            <ListIcon sx={{ fontSize: pick.back ? 28 : 34 }} /> {pick.back ? 'Lista' : 'Conversaciones'}
           </BigButton>
+          {/* The one you were on before: one press there, another back here. */}
+          {pick.back && (
+            <BigButton
+              // Not on to the pane around this view, which selects itself on
+              // a click and would undo the switch (as the list's rows do).
+              onClick={(e) => { e.stopPropagation(); pick.go(pick.back.id); }} disabled={recording} color="#ddd" bg="#141414" border="#333"
+              title={`Volver a ${pick.back.name}`} sx={{ flex: 1.6, gap: 0.75, px: 1, justifyContent: 'flex-start' }}>
+              <UndoIcon sx={{ fontSize: 30, flexShrink: 0 }} />
+              <Box component="span" sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: 0, lineHeight: 1.1 }}>
+                <Box component="span" sx={{ fontSize: '13px', fontWeight: 500, opacity: 0.75 }}>Volver a</Box>
+                <Box component="span" sx={{ fontSize: '18px', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {pick.back.name}
+                </Box>
+              </Box>
+            </BigButton>
+          )}
         </Box>
       )}
       <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.5, py: 0.5,
@@ -1300,6 +1336,11 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
   // Bumped by "stop": a piece still downloading or playing for an older
   // generation must not carry on afterwards.
   const genRef = useRef(0);
+  // The pieces of this reading already heard, and the one playing: Atrás
+  // past the start of a piece goes back into the one before it.
+  const playedRef = useRef([]);
+  const currentItemRef = useRef(null);
+  const rewindRef = useRef(false);
   // Ends the piece playing now, so "stop" does not leave it waiting forever.
   const finishRef = useRef(null);
   const silentUri = useMemo(() => { try { return silentLoopUri(); } catch (e) { return ''; } }, []);
@@ -1711,6 +1752,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     if (!a || playingRef.current) return;
     const item = queueRef.current.shift();
     if (!item) { keepAlive(); return; }
+    currentItemRef.current = item;
 
     const gen = genRef.current;
     playingRef.current = true;
@@ -1724,6 +1766,13 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       a.loop = false;
       a.volume = 1;
       a.src = url;
+      // Come back to from the piece after it (Atrás): start that far from its end.
+      if (item.fromEnd) {
+        const back = item.fromEnd;
+        // Only this piece: if it fails before loading, the next must not be moved.
+        const place = () => { try { if (a.src === url && isFinite(a.duration)) a.currentTime = Math.max(0, a.duration - back); } catch (e) {} };
+        if (a.readyState >= 1) place(); else a.addEventListener('loadedmetadata', place, { once: true });
+      }
       if ('mediaSession' in navigator) {
         try {
           navigator.mediaSession.metadata = new window.MediaMetadata({
@@ -1763,6 +1812,10 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
         a.onerror = done;
         finishRef.current = done;
       });
+      if (gen === genRef.current) {
+        if (rewindRef.current) rewindRef.current = false;
+        else playedRef.current = [...playedRef.current.slice(-15), item];
+      }
     } catch (e) {
       if (gen !== genRef.current) return;
       // Falling back to the browser voice only helps while the screen is on,
@@ -1781,7 +1834,6 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
         setTimeout(() => setSpeechError(''), 6000);
       }
     } finally {
-      if (url) { try { URL.revokeObjectURL(url); } catch (e) {} }
       if (gen === genRef.current) { playingRef.current = false; setSpeaking(false); }
     }
     if (gen !== genRef.current) return;
@@ -1802,10 +1854,9 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
   // quiet instead of going back to the near-silent loop (AUTO switched off).
   const stopAll = useCallback((idle) => {
     genRef.current += 1;
-    for (const it of queueRef.current) {
-      if (it.url) it.url.then((u) => { try { URL.revokeObjectURL(u); } catch (e) {} }, () => {});
-    }
     queueRef.current = [];
+    playedRef.current = [];
+    rewindRef.current = false;
     stopSpeaking();
     const a = audioRef.current;
     if (a) { try { a.pause(); } catch (e) {} }
@@ -1855,6 +1906,16 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     if (!a || !finishRef.current || fallbackRef.current) return;
     const d = a.duration;
     const t = (a.currentTime || 0) + secs;
+    // Back past the start: the piece before, that far from its end, then
+    // this one again from the start. Both come from the cache.
+    if (secs < 0 && t < 0 && playedRef.current.length && currentItemRef.current) {
+      const prev = playedRef.current[playedRef.current.length - 1];
+      playedRef.current = playedRef.current.slice(0, -1);
+      queueRef.current.unshift({ text: prev.text, url: null, fromEnd: -t }, { text: currentItemRef.current.text, url: null });
+      rewindRef.current = true;
+      finishRef.current();
+      return;
+    }
     if (secs > 0 && isFinite(d) && t >= d - 0.25) {
       if (queueRef.current.length) finishRef.current(); else stopAll();
       return;
@@ -1918,7 +1979,8 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
   }, [isActive, panelId, stopAll, enqueueSpeech]);
 
   const voicePick = voiceNav && voiceNav.targets.length > 1
-    ? { targets: voiceNav.targets, go: (id) => { if (id === panelId) return; stopAll(); voiceNav.goTo(id); } }
+    ? { targets: voiceNav.targets, back: voiceNav.back && voiceNav.back.id !== panelId ? voiceNav.back : null,
+      go: (id) => { if (id === panelId) return; stopAll(); voiceNav.goTo(id); } }
     : null;
 
   // Hand the native service what it needs to dictate into this conversation:

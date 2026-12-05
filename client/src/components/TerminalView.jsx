@@ -484,6 +484,15 @@ function TerminalView() {
     return panels.filter(p => p.chatView && p.terminalId && (claudeStatus[p.terminalId] || {}).claude)
       .map((p, i) => ({ p, i })).sort((a, b) => (at(a.p) - at(b.p)) || (a.i - b.i)).map(x => x.p);
   })();
+  // The panes you were on, latest last (a few): Volver in modo voz goes to
+  // the latest one that is still a conversation and is not the one in view.
+  // Going there makes the one you left the latest, so it toggles between two.
+  const [panelTrail, setPanelTrail] = useState([]);
+  useEffect(() => {
+    if (!activePanel) return;
+    setPanelTrail(prev => (prev[prev.length - 1] === activePanel ? prev
+      : [...prev.filter(id => id !== activePanel), activePanel].slice(-12)));
+  }, [activePanel]);
   const voiceStateOf = (p) => {
     const cs = claudeStatus[p.terminalId] || {};
     return cs.waiting ? 'waiting' : cs.busy ? 'busy' : 'idle';
@@ -497,6 +506,15 @@ function TerminalView() {
       state: voiceStateOf(p),
       here: p.id === activePanel
     })),
+    back: (() => {
+      for (let i = panelTrail.length - 1; i >= 0; i--) {
+        const id = panelTrail[i];
+        if (id === activePanel) continue;
+        const p = voiceTargets.find(x => x.id === id);
+        if (p) return { id: p.id, name: p.name || 'Conversación', state: voiceStateOf(p) };
+      }
+      return null;
+    })(),
     goTo: (panelId) => {
       const next = voiceTargets.find(p => p.id === panelId);
       if (!next || next.id === activePanel) return;

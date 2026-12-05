@@ -3,6 +3,7 @@ const multer = require('multer');
 const { injectText } = require('./terminal-input');
 const systemSettings = require('./system-settings');
 const logger = require('./utils/logger');
+const speechLevel = require('./speech-level');
 
 const router = express.Router();
 
@@ -150,7 +151,9 @@ router.post('/speak', express.json(), async (req, res) => {
         model: 'tts-1',
         voice: (req.body && req.body.voice) || 'nova',
         input: text,
-        response_format: 'mp3'
+        // Raw samples, same price: the level is evened out here (see
+        // speech-level.js) and the mp3 encoded once.
+        response_format: 'pcm'
       })
     });
 
@@ -160,11 +163,28 @@ router.post('/speak', express.json(), async (req, res) => {
       return res.status(502).json({ status: 'error', message: openAiError(r.status, detail) || `No se pudo generar la voz (${r.status})` });
     }
 
+    const pcm = Buffer.from(await r.arrayBuffer());
+    const t0 = Date.now();
+    const lv = speechLevel.level(pcm);
+    let audio, type = 'audio/mpeg';
+    try {
+      audio = await speechLevel.encodeMp3(lv.pcm);
+    } catch (e) {
+      // Without ffmpeg the phone still gets the voice, as a bigger WAV.
+      logger.error(`TTS mp3 encode failed, sending WAV: ${e.message}`);
+      audio = speechLevel.wav(lv.pcm);
+      type = 'audio/wav';
+    }
+    // One line per piece: the level OpenAI delivered tells, over days,
+    // whether a reply that still sounds soft came that way or was the phone.
+    console.log(`[TTS] ${text.length} car., ${(pcm.length / 2 / speechLevel.RATE).toFixed(1)} s, nivel `
+      + `${lv.level == null ? 'silencio' : lv.level.toFixed(1) + ' dBFS'}, ganancia ${lv.gainDb >= 0 ? '+' : ''}${lv.gainDb.toFixed(1)} dB`
+      + `${lv.limited ? `, ${lv.limited} muestras limitadas` : ''}, ${Date.now() - t0} ms`);
+
     // Send it whole, with a length. Streamed without one, a drop mid-body
     // reached the phone as a bare "Failed to fetch" with nothing to retry on;
     // tts-1 finishes in a few seconds anyway, so waiting costs little.
-    const audio = Buffer.from(await r.arrayBuffer());
-    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Content-Type', type);
     res.setHeader('Content-Length', audio.length);
     res.setHeader('Cache-Control', 'no-store');
     res.end(audio);
