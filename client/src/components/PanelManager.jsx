@@ -410,6 +410,32 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
     };
   }, [isResizing]);
 
+  // The overlay above goes up for a drag or a resize and must come down when
+  // it ends, even when the usual signal never arrives. Dropping a pane on
+  // another window's tab moves it out of this window, so its header is gone
+  // before its dragend fires, and dragend is never seen here: every other
+  // pane in this window stayed covered (no hand on the headers, no mouse in
+  // the terminals) until a reload. A mouse released outside the page never
+  // sends mouseup either. Any drop, any dragend, the mouse moving with no
+  // button held, or the page losing focus: the gesture is over.
+  useEffect(() => {
+    if (!dragPanelId && !isResizing) return undefined;
+    const clear = () => { setDragPanelId(null); setDragOverPanelId(null); setIsResizing(false); };
+    // After the drop's own handlers, which still need dragPanelId.
+    const later = () => setTimeout(clear, 0);
+    const onMove = (e) => { if (e.buttons === 0) clear(); };
+    document.addEventListener('drop', later, true);
+    document.addEventListener('dragend', later, true);
+    document.addEventListener('mousemove', onMove, true);
+    window.addEventListener('blur', clear);
+    return () => {
+      document.removeEventListener('drop', later, true);
+      document.removeEventListener('dragend', later, true);
+      document.removeEventListener('mousemove', onMove, true);
+      window.removeEventListener('blur', clear);
+    };
+  }, [dragPanelId, isResizing]);
+
   // Maximized panel state
   const [maximizedPanel, setMaximizedPanel] = useState(null);
 
