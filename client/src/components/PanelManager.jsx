@@ -550,9 +550,14 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
             WebkitTapHighlightColor: 'transparent',
           }}
         >
-          <Typography
-            variant="caption"
+          {/* The handle is the whole free stretch of the bar, not just the
+              letters of the name: a short name ("finance") left a target a
+              few pixels wide, and the hand never showed beside it. */}
+          <Box
             draggable
+            title="Arrastra para reordenar, o sobre una pestaña de ventana (o +) para moverlo allí"
+            sx={{ flex: 1, minWidth: 0, alignSelf: 'stretch', display: 'flex', alignItems: 'center', mr: 1,
+              cursor: 'grab', '&:active': { cursor: 'grabbing' } }}
             onDragStart={(e) => {
               setDragPanelId(panel.id);
               e.dataTransfer.effectAllowed = 'move';
@@ -572,6 +577,9 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
               setDragPanelId(null); setDragOverPanelId(null);
               if (onPanelDragEnd) onPanelDragEnd();
             }}
+          >
+          <Typography
+            variant="caption"
             onClick={(e) => {
               e.stopPropagation();
               if (onRenamePanel) onRenamePanel(panel.id);
@@ -595,6 +603,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
               sx={{ width: 7, height: 7, borderRadius: '50%', backgroundColor: '#ffa726', boxShadow: '0 0 4px #ffa726', ml: 0.5, flexShrink: 0 }}
             />
           )}
+          </Box>
           <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
             {/* Scroll buttons */}
             {panel.terminalId && (
