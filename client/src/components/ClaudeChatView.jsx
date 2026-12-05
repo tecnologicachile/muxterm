@@ -1002,6 +1002,15 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
   // reading (that row is taken), Claude neither working nor asking. Upright
   // it goes under the buttons; on its side, over the mic.
   const showSuggestion = !!suggestion && !!onSendSuggestion && !recording && !speaking && !waiting && !working;
+  // The card comes in where the top of the mic was, often as the hand goes
+  // to it: its button only takes a press once it has been there a moment.
+  const [sugArmed, setSugArmed] = useState(false);
+  useEffect(() => {
+    setSugArmed(false);
+    if (!showSuggestion) return undefined;
+    const t = setTimeout(() => setSugArmed(true), 700);
+    return () => clearTimeout(t);
+  }, [showSuggestion, suggestion]);
   const suggestionCard = (side) => showSuggestion && (
     <Box sx={{ display: side ? 'none' : 'flex', flexDirection: 'column', gap: 1, flexShrink: 0, p: 1.25, borderRadius: '18px',
       backgroundColor: '#0d0d0d', border: '2px dashed #3a3a3a', [SHORT]: { display: side ? 'flex' : 'none', p: 1, gap: 0.75 } }}>
@@ -1013,7 +1022,7 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
         </Box>
       </Box>
       <Box sx={{ display: 'flex', height: 54, flexShrink: 0, [SHORT]: { height: 46 } }}>
-        <BigButton onClick={() => onSendSuggestion(suggestion)} disabled={!!sendingSuggestion} color="#00e676"
+        <BigButton onClick={() => onSendSuggestion(suggestion)} disabled={!!sendingSuggestion || !sugArmed} color="#00e676"
           bg="rgba(0,230,118,0.12)" border="#00aa55" title="Enviar la sugerencia tal cual" sx={{ fontSize: '20px', gap: 1 }}>
           <SendIcon sx={{ fontSize: 28 }} /> {sendingSuggestion ? 'Enviando…' : 'Enviar sugerencia'}
         </BigButton>
