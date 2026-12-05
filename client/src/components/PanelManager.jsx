@@ -129,6 +129,14 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
   // Decided when you stop, which is when you know if the dictation was tricky.
   const autoSendRef = useRef(true);
   const [voiceToast, setVoiceToast] = useState(null);   // { text } | { error }
+  // The transcription the review dialog waits for. Cancel stops it: closing
+  // the dialog alone left it running, and its answer opened the dialog again
+  // seconds later.
+  const reviewReqRef = useRef(null);
+  const closeVoiceDialog = () => {
+    if (reviewReqRef.current) { try { reviewReqRef.current.abort(); } catch (e) {} reviewReqRef.current = null; }
+    setVoiceDialog({ open: false, terminalId: null, text: '', loading: false, error: '' });
+  };
 
   // Inside the companion app the service records; it pushes its state here
   // once a second so the mic buttons show "recording" like they do in a browser.
@@ -316,6 +324,11 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       return;
     }
     // Open the dialog immediately in a loading state while Whisper runs.
+    // Only the latest request may fill it: Cancel, or a newer dictation,
+    // makes this one's answer go nowhere.
+    if (reviewReqRef.current) { try { reviewReqRef.current.abort(); } catch (e) {} }
+    const ctl = new AbortController();
+    reviewReqRef.current = ctl;
     setVoiceDialog({ open: true, terminalId, text: '', loading: true, error: '' });
     try {
       const form = new FormData();
@@ -324,16 +337,21 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       const r = await fetch('/api/voice/transcribe', {
         method: 'POST',
         headers: { Authorization: `Bearer ${getToken()}` },
-        body: form
+        body: form,
+        signal: ctl.signal
       });
       const data = await r.json().catch(() => ({}));
+      if (reviewReqRef.current !== ctl) return;
+      reviewReqRef.current = null;
       if (!r.ok || data.status !== 'ok') {
-        setVoiceDialog({ open: true, terminalId, text: '', loading: false, error: data.message || 'Transcription failed.' });
+        setVoiceDialog({ open: true, terminalId, text: '', loading: false, error: data.message || 'No se pudo transcribir el audio.' });
         return;
       }
       setVoiceDialog({ open: true, terminalId, text: data.text || '', loading: false, error: '' });
     } catch (e) {
-      setVoiceDialog({ open: true, terminalId, text: '', loading: false, error: 'Network error during transcription.' });
+      if (reviewReqRef.current !== ctl) return;   // cancelled: nothing to say
+      reviewReqRef.current = null;
+      setVoiceDialog({ open: true, terminalId, text: '', loading: false, error: 'Error de red al transcribir.' });
     }
   };
 
@@ -341,7 +359,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
     const { terminalId, text } = voiceDialog;
     if (!terminalId || !text.trim()) return;
     try { await sendText(terminalId, text.trim()); } catch (e) {}
-    setVoiceDialog({ open: false, terminalId: null, text: '', loading: false, error: '' });
+    closeVoiceDialog();
   };
   const emitScroll = (terminalId, direction) => {
     const now = Date.now();
@@ -1341,46 +1359,46 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       {/* Voice transcription review — edit before sending into the terminal */}
       <Dialog
         open={voiceDialog.open}
-        onClose={() => setVoiceDialog({ open: false, terminalId: null, text: '', loading: false, error: '' })}
+        onClose={closeVoiceDialog}
         maxWidth="sm" fullWidth
         PaperProps={{ sx: { backgroundColor: '#1a1a1a' } }}
       >
         <DialogTitle sx={{ color: '#ccc', fontSize: '14px', borderBottom: '1px solid #333', py: 1 }}>
-          🎤 Review voice message
+          Revisar mensaje de voz
         </DialogTitle>
         <DialogContent sx={{ pt: 2 }}>
           {voiceDialog.loading ? (
             <Box sx={{ p: 3, textAlign: 'center', color: '#888', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
               <CircularProgress size={24} sx={{ color: '#00ff00' }} />
-              <span>Transcribing…</span>
+              <span>Transcribiendo…</span>
             </Box>
           ) : voiceDialog.error ? (
             <Typography sx={{ color: '#ff6b6b', fontSize: '13px', py: 1 }}>{voiceDialog.error}</Typography>
           ) : (
             <>
               <Typography sx={{ color: '#888', fontSize: '11px', mb: 1 }}>
-                Edit if needed, then send. It will be typed into the terminal and submitted (Enter).
+                Corrige lo que haga falta y envíalo: se escribe en el terminal y se envía con Enter.
               </Typography>
               <TextField
                 autoFocus multiline minRows={3} maxRows={10} fullWidth
                 value={voiceDialog.text}
                 onChange={(e) => setVoiceDialog(v => ({ ...v, text: e.target.value }))}
-                placeholder="Transcribed text…"
+                placeholder="Texto transcrito…"
                 InputProps={{ sx: { color: '#eee', fontFamily: '"Fira Code", monospace', fontSize: '13px' } }}
               />
             </>
           )}
         </DialogContent>
         <DialogActions sx={{ borderTop: '1px solid #333' }}>
-          <Button onClick={() => setVoiceDialog({ open: false, terminalId: null, text: '', loading: false, error: '' })} sx={{ color: '#888' }}>
-            Cancel
+          <Button onClick={closeVoiceDialog} sx={{ color: '#888' }}>
+            Cancelar
           </Button>
           <Button
             onClick={sendVoiceText}
             variant="contained" color="success"
             disabled={voiceDialog.loading || !voiceDialog.text.trim()}
           >
-            Send to terminal
+            Enviar
           </Button>
         </DialogActions>
       </Dialog>
