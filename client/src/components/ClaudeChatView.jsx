@@ -20,6 +20,8 @@ import {
   Pause as PauseIcon,
   Replay10 as Replay10Icon,
   Undo as UndoIcon,
+  MenuBook as ReadIcon,
+  ChevronLeft as PrevIcon,
   Forward10 as Forward10Icon,
   ContentCopy as CopyIcon,
   Check as CheckIcon,
@@ -960,15 +962,89 @@ function ConversationPicker({ targets, onPick, onClose }) {
   );
 }
 
+/**
+ * Modo voz's reader: Claude's replies in large type, one at a time, the
+ * latest first. Same formatting as the conversation, scaled up. It follows
+ * new replies while you are on the latest; Anterior goes back.
+ */
+function ReplyReader({ replies, onClose, speaking, paused, onPause }) {
+  const [at, setAt] = useState(null);           // null: the latest
+  const n = replies.length;
+  const idx = at == null || at >= n ? n - 1 : at;
+  const bodyRef = useRef(null);
+  useEffect(() => { if (bodyRef.current) bodyRef.current.scrollTop = 0; }, [idx]);
+  // Three buttons (with Pausa) do not fit side by side: the icon over the word.
+  const navSx = speaking && n > 1
+    ? { flexDirection: 'column', gap: 0, px: 0.5, fontSize: '15px', lineHeight: 1.1, [SHORT]: { flexDirection: 'row', gap: 0.5, fontSize: '17px' } }
+    : { fontSize: '18px', gap: 0.5, px: 0.5 };
+  const go = (d) => {
+    const next = Math.max(0, Math.min(n - 1, idx + d));
+    setAt(next >= n - 1 ? null : next);
+  };
+  return (
+    <Box sx={{ position: 'absolute', inset: 0, zIndex: 5, backgroundColor: '#060606', display: 'flex', flexDirection: 'column',
+      p: 1.5, gap: 1.25, paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexShrink: 0 }}>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Box sx={{ color: '#ddd', fontSize: '20px', fontWeight: 700 }}>Respuesta de Claude</Box>
+          {n > 1 && <Box sx={{ color: '#888', fontSize: '14px' }}>{idx === n - 1 ? 'La última' : `${n - 1 - idx} antes de la última`}</Box>}
+        </Box>
+        <Box component="button" type="button" onClick={(e) => { e.stopPropagation(); buzz(); onClose(); }} title="Volver a los botones"
+          sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.75, px: 2, height: 56, borderRadius: '14px',
+            color: '#ddd', backgroundColor: '#141414', border: '2px solid #333', fontSize: '19px', fontWeight: 600,
+            fontFamily: 'inherit', cursor: 'pointer' }}>
+          <CloseIcon sx={{ fontSize: 26 }} /> Cerrar
+        </Box>
+      </Box>
+      <Box ref={bodyRef} sx={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain',
+        px: 0.5, color: '#eee' }}>
+        {n ? (
+          // The conversation's own formatting at 1.7 times: 13 px text reads at 22.
+          <Box sx={{ zoom: 1.7 }}>
+            <MiniMarkdown text={replies[idx]} />
+          </Box>
+        ) : (
+          <Box sx={{ color: '#888', fontSize: '20px', pt: 2 }}>Todavía no hay respuestas de Claude en esta conversación.</Box>
+        )}
+      </Box>
+      {(n > 1 || speaking) && (
+        <Box sx={{ display: 'flex', gap: 1.25, flexShrink: 0, height: 'clamp(56px, 9vh, 72px)', [SHORT]: { height: 50 } }}>
+          {n > 1 && (
+            <BigButton onClick={() => go(-1)} disabled={idx === 0} color="#ddd" bg="#141414" border="#333"
+              title="La respuesta anterior" sx={navSx}>
+              <PrevIcon sx={{ fontSize: 32 }} /> Anterior
+            </BigButton>
+          )}
+          {speaking && (
+            <BigButton onClick={onPause} color={paused ? '#ffcc66' : '#00e676'} bg={paused ? 'rgba(255,204,102,0.12)' : 'rgba(0,230,118,0.12)'}
+              border={paused ? '#8a6a20' : '#00aa55'} title={paused ? 'Seguir leyendo en voz alta' : 'Pausar la lectura en voz alta'}
+              sx={navSx}>
+              {paused ? <><PlayArrowIcon sx={{ fontSize: 32 }} /> Seguir</> : <><PauseIcon sx={{ fontSize: 30 }} /> Pausa</>}
+            </BigButton>
+          )}
+          {n > 1 && (
+            <BigButton onClick={() => go(1)} disabled={idx === n - 1} color="#ddd" bg="#141414" border="#333"
+              title="La respuesta siguiente" sx={navSx}>
+              {speaking ? <><ChevronRightIcon sx={{ fontSize: 32 }} /> Siguiente</> : <>Siguiente <ChevronRightIcon sx={{ fontSize: 32 }} /></>}
+            </BigButton>
+          )}
+        </Box>
+      )}
+    </Box>
+  );
+}
+
 // A phone on a dashboard mount lies on its side: short and wide. Then the
 // buttons go in a column on the left and the mic takes the right half.
 const SHORT = '@media (orientation: landscape) and (max-height: 520px)';
 
 export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
   speaking, paused, onPlay, onPause, onStop, onSeek, autoSpeak, onToggleAuto, link, speechError, onExit, pick,
-  suggestion, onSendSuggestion, sendingSuggestion, rate, onCycleRate }) {
+  suggestion, onSendSuggestion, sendingSuggestion, rate, onCycleRate, replies }) {
   const [picking, setPicking] = useState(false);
-  useEffect(() => { if (recording) setPicking(false); }, [recording]);
+  const [reading, setReading] = useState(false);
+  // Recording needs its Enviar buttons on screen.
+  useEffect(() => { if (recording) { setPicking(false); setReading(false); } }, [recording]);
   const elapsed = working ? activityEs(activity, true) : '';
   const status = link === 'down' ? { text: 'Sin conexión', color: '#ffa726' }
     : recording ? { text: 'Grabando', color: '#ff5a5a' }
@@ -1088,6 +1164,15 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
             <StopIcon sx={{ fontSize: 20 }} /> Detener a Claude
           </Box>
         )}
+        {replies && (
+          <Box component="button" type="button" onClick={(e) => { e.stopPropagation(); buzz(); setReading(true); }}
+            disabled={recording} title="Leer las respuestas de Claude en letra grande"
+            sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.5, px: 1.25, height: 44, borderRadius: '10px',
+              color: '#ddd', backgroundColor: '#141414', border: '1px solid #444', fontSize: '15px', fontWeight: 600, fontFamily: 'inherit',
+              cursor: 'pointer', '&:disabled': { opacity: 0.3 } }}>
+            <ReadIcon sx={{ fontSize: 22 }} /> Leer
+          </Box>
+        )}
         <Box component="button" type="button" onClick={onExit} title="Volver a la conversación"
           sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.5, px: 1.25, height: 44, borderRadius: '10px',
             color: '#aaa', backgroundColor: '#141414', border: '1px solid #333', fontSize: '14px', fontFamily: 'inherit', cursor: 'pointer' }}>
@@ -1176,10 +1261,19 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
         </BigButton>
       ) : (
         <>
-          <BigButton onClick={() => onVoiceToggle(true)} color="#fff" bg="#5a1010" border="#ff3b3b"
-            title="Detener y enviar" sx={{ flex: 3 }}>
-            <SendIcon sx={{ fontSize: 60 }} /> <Box component="span" sx={{ fontSize: '30px' }}>Enviar</Box>
-          </BigButton>
+          {/* Per message: "breve" adds a line asking Claude for a short reply. */}
+          <Box sx={{ flex: 3, minHeight: 0, display: 'flex', gap: 1.5 }}>
+            <BigButton onClick={() => onVoiceToggle(true)} color="#fff" bg="#5a1010" border="#ff3b3b"
+              title="Detener y enviar" sx={{ flexDirection: 'column', gap: 0.5 }}>
+              <SendIcon sx={{ fontSize: 52 }} /> <Box component="span" sx={{ fontSize: '28px' }}>Enviar</Box>
+            </BigButton>
+            <BigButton onClick={() => onVoiceToggle(true, { brief: true })} color="#fff" bg="#3a2806" border="#ffb300"
+              title="Detener y enviar pidiendo una respuesta breve" sx={{ flexDirection: 'column', gap: 0.5, px: 0.5 }}>
+              <SendIcon sx={{ fontSize: 52, color: '#ffcc66' }} />
+              <Box component="span" sx={{ fontSize: '28px', lineHeight: 1.05 }}>Enviar breve</Box>
+              <Box component="span" sx={{ fontSize: '14px', fontWeight: 500, color: '#ffcc66', lineHeight: 1.1, textAlign: 'center' }}>pide respuesta corta</Box>
+            </BigButton>
+          </Box>
           {/* The native recorder cannot hand the text back for review. */}
           {!inNativeApp() && (
             <BigButton onClick={() => onVoiceToggle(false)} color="#aaa" bg="#141414" border="#333"
@@ -1191,6 +1285,9 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
       )}
       </Box>
       </Box>
+      {reading && replies && (
+        <ReplyReader replies={replies} onClose={() => setReading(false)} speaking={speaking} paused={paused} onPause={onPause} />
+      )}
       {picking && pick && (
         <ConversationPicker targets={pick.targets} onClose={() => setPicking(false)}
           onPick={(id) => { setPicking(false); pick.go(id); }} />
@@ -2021,6 +2118,9 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     enqueueSpeech(arrive.text);
   }, [isActive, panelId, stopAll, enqueueSpeech]);
 
+  // What modo voz's reader shows: Claude's replies, the same ones read aloud.
+  const replyTexts = useMemo(() => events.filter(e => e.kind === 'text' && e.text && !e.narration).slice(-40).map(e => e.text), [events]);
+
   const voicePick = voiceNav && voiceNav.targets.length > 1
     ? { targets: voiceNav.targets, back: voiceNav.back && voiceNav.back.id !== panelId ? voiceNav.back : null,
       go: (id) => { if (id === panelId) return; stopAll(); voiceNav.goTo(id); } }
@@ -2722,6 +2822,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
           sendingSuggestion={sugSending}
           rate={rate}
           onCycleRate={cycleRate}
+          replies={replyTexts}
         />
       )}
 

@@ -128,6 +128,8 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
   // Whether stopping should send straight through or open the review dialog.
   // Decided when you stop, which is when you know if the dictation was tricky.
   const autoSendRef = useRef(true);
+  // "Enviar breve" in modo voz: this dictation asks Claude for a short reply.
+  const briefRef = useRef(false);
   const [voiceToast, setVoiceToast] = useState(null);   // { text } | { error }
   // The transcription the review dialog waits for. Cancel stops it: closing
   // the dialog alone left it running, and its answer opened the dialog again
@@ -255,7 +257,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       recorder.onstop = () => {
         stopStream();
         const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        transcribeAndReview(panel.terminalId, blob, autoSendRef.current);
+        transcribeAndReview(panel.terminalId, blob, autoSendRef.current, autoSendRef.current && briefRef.current);
       };
       mediaRecorderRef.current = recorder;
       recorder.start();
@@ -267,14 +269,28 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
     }
   };
 
-  const stopVoiceRecording = (autoSend = true) => {
+  const stopVoiceRecording = async (autoSend = true, opts = {}, panel = null) => {
     // In the app the recorder is native: a stop is the same toggle. It always
-    // sends straight through; there is no review step on that path.
+    // sends straight through; there is no review step on that path. "Breve"
+    // is armed on the server first, for the app's send to pick up.
     if (isNative()) {
+      if (opts.brief && panel && panel.terminalId) {
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 3000);
+        try {
+          await fetch('/api/claude/brief', {
+            method: 'POST', signal: ctl.signal,
+            headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ terminalId: panel.terminalId })
+          });
+        } catch (e) { /* sent without it rather than not at all */ }
+        clearTimeout(t);
+      }
       try { window.muxtermNative.dictate(); } catch (e) {}
       return;
     }
     autoSendRef.current = autoSend;
+    briefRef.current = !!opts.brief;
     const recorder = mediaRecorderRef.current;
     setRecordingPanelId(null);
     if (recorder && recorder.state !== 'inactive') {
@@ -284,17 +300,18 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
     }
   };
 
-  const sendText = async (terminalId, text) => {
+  const sendText = async (terminalId, text, brief = false) => {
     const r = await fetch('/api/claude/send', {
       method: 'POST',
       headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ terminalId, text })
+      // brief: the server adds the "answer briefly" line (it keeps its words).
+      body: JSON.stringify({ terminalId, text, ...(brief ? { brief: true } : {}) })
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok || d.status !== 'ok') throw new Error(d.message || 'No se pudo enviar');
   };
 
-  const transcribeAndReview = async (terminalId, blob, autoSend = false) => {
+  const transcribeAndReview = async (terminalId, blob, autoSend = false, brief = false) => {
     if (autoSend) {
       // No dialog: transcribe and send, then say what went out. Anything that
       // fails falls back to the review dialog rather than dropping the dictation.
@@ -310,16 +327,16 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
         if (!r.ok || data.status !== 'ok' || !(data.text || '').trim()) {
           cue('fail');
           setVoiceToast(null);
-          setVoiceDialog({ open: true, terminalId, text: data.text || '', loading: false, error: data.message || 'No se entendió el audio' });
+          setVoiceDialog({ open: true, terminalId, text: data.text || '', loading: false, error: data.message || 'No se entendió el audio', brief });
           return;
         }
-        await sendText(terminalId, data.text.trim());
+        await sendText(terminalId, data.text.trim(), brief);
         setVoiceToast({ text: data.text.trim(), tone: 'ok' });
         setTimeout(() => setVoiceToast(null), 4000);
       } catch (e) {
         cue('fail');
         setVoiceToast(null);
-        setVoiceDialog({ open: true, terminalId, text: '', loading: false, error: 'No se pudo enviar: ' + e.message });
+        setVoiceDialog({ open: true, terminalId, text: '', loading: false, error: 'No se pudo enviar: ' + e.message, brief });
       }
       return;
     }
@@ -356,9 +373,9 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
   };
 
   const sendVoiceText = async () => {
-    const { terminalId, text } = voiceDialog;
+    const { terminalId, text, brief } = voiceDialog;
     if (!terminalId || !text.trim()) return;
-    try { await sendText(terminalId, text.trim()); } catch (e) {}
+    try { await sendText(terminalId, text.trim(), !!brief); } catch (e) {}
     closeVoiceDialog();
   };
   const emitScroll = (terminalId, direction) => {
@@ -1016,8 +1033,8 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
                   isActive={isActive}
                   onNeedsTerminal={() => goToTerminal(panel.id)}
                   recording={recordingPanelId === panel.id}
-                  onVoiceToggle={(autoSend) => {
-                    if (recordingPanelId === panel.id) stopVoiceRecording(autoSend !== false);
+                  onVoiceToggle={(autoSend, opts) => {
+                    if (recordingPanelId === panel.id) stopVoiceRecording(autoSend !== false, opts || {}, panel);
                     else startVoiceRecording(panel);
                   }}
                 />

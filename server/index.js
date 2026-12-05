@@ -321,10 +321,32 @@ app.get('/api/terminals/usage', authenticateToken, (req, res) => {
   }
 });
 
+// Modo voz: "Enviar breve" adds this to the end of the dictated message, for
+// replies heard over a speaker. Chosen per message: the browser asks for it
+// with the send itself; the phone app sends on its own, so the page arms it
+// here (POST /api/claude/brief) just before stopping the app's recorder, and
+// the next send to that terminal takes it.
+const BRIEF_SUFFIX = '(Responde breve, conciso y preciso: escucho tu respuesta por altavoz.)';
+const BRIEF_TTL_MS = 120000;   // a dictation that fails does not leave it on
+const briefArmed = new Map();  // terminalId -> { userId, at }
+
+app.post('/api/claude/brief', authenticateToken, (req, res) => {
+  const { terminalId } = req.body || {};
+  if (!terminalId) return res.status(400).json({ status: 'error', message: 'terminalId is required' });
+  briefArmed.set(String(terminalId), { userId: req.user.id, at: Date.now() });
+  res.json({ status: 'ok' });
+});
+
 // Chat view composer: type a prompt straight into the Claude session
 app.post('/api/claude/send', authenticateToken, (req, res) => {
   try {
-    const { terminalId, text } = req.body || {};
+    const { terminalId } = req.body || {};
+    let { text } = req.body || {};
+    const armed = terminalId && briefArmed.get(String(terminalId));
+    if (armed) briefArmed.delete(String(terminalId));
+    const brief = (req.body && req.body.brief === true)
+      || !!(armed && armed.userId === req.user.id && Date.now() - armed.at < BRIEF_TTL_MS);
+    if (brief && typeof text === 'string' && text.trim()) text = `${text.trim()} ${BRIEF_SUFFIX}`;
     const r = require('./terminal-input').injectText({ terminalId, text, userId: req.user.id });
     res.status(r.status).json(r.body);
   } catch (e) {
