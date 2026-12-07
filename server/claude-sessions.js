@@ -122,6 +122,15 @@ function refreshScreens() {
   });
 }
 
+// A rule line around Claude Code's input box. Usually all dashes, but once
+// the session has a title Claude Code writes it on the top rule, and in a
+// narrow pane (a phone) the title comes first: " Build automated S-13 … ─".
+// Missing that rule lost the whole box there: no suggestion, no "working".
+function isRule(l) {
+  const t = l.trim();
+  return t.startsWith('────') || (/\s─+$/.test(t) && !/[│┃❯]/.test(t));
+}
+
 function readScreen(tmuxSession) {
   const c = screenCache.get(tmuxSession);
   if (c && Date.now() - c.at < 5000) return c.out;
@@ -240,7 +249,7 @@ function readStatusLine(tmuxSession) {
     const plain = readScreen(tmuxSession).split('\n')
       .map(l => l.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;]*m/g, ''));
     let last = -1;
-    plain.forEach((l, i) => { if (l.trim().startsWith('────')) last = i; });
+    plain.forEach((l, i) => { if (isRule(l)) last = i; });
     if (last < 0) return null;
     const lines = plain.slice(last + 1, last + 5).map(l => l.trim()).filter(Boolean);
     if (!lines.length) return null;
@@ -273,7 +282,7 @@ function readActivity(tmuxSession) {
   try {
     const plain = readScreen(tmuxSession).split('\n').map(l => l.replace(/\x1b\[[0-9;]*m/g, ''));
     const seps = [];
-    plain.forEach((l, i) => { if (l.trim().startsWith('────')) seps.push(i); });
+    plain.forEach((l, i) => { if (isRule(l)) seps.push(i); });
     if (seps.length < 2) return none;
     const boxTop = seps[seps.length - 2];
     for (let i = boxTop - 1; i >= 0 && i >= boxTop - 8; i--) {
@@ -293,7 +302,7 @@ function readBackgroundShells(tmuxSession) {
   try {
     const plain = readScreen(tmuxSession).split('\n').map(l => l.replace(/\x1b\[[0-9;]*m/g, ''));
     let last = -1;
-    plain.forEach((l, i) => { if (l.trim().startsWith('────')) last = i; });
+    plain.forEach((l, i) => { if (isRule(l)) last = i; });
     let n = 0;
     if (last >= 0) {
       for (const l of plain.slice(last + 1)) {
@@ -313,7 +322,7 @@ function readSuggestion(tmuxSession) {
     const lines = out.split('\n');
     const plain = lines.map(l => l.replace(/\x1b\[[0-9;]*m/g, ''));
     const seps = [];
-    plain.forEach((l, i) => { if (l.trim().startsWith('────')) seps.push(i); });
+    plain.forEach((l, i) => { if (isRule(l)) seps.push(i); });
     if (seps.length < 2) return '';
     const box = lines.slice(seps[seps.length - 2] + 1, seps[seps.length - 1]).join(' ');
     const m = box.match(/❯\s*\x1b\[2m([\s\S]*?)(?:\x1b\[0m|\x1b\[22m|$)/);
