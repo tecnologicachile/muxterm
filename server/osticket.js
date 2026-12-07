@@ -98,13 +98,48 @@ async function restGet(cfg, path) {
 
 const REST_LIMIT = 200;
 const REST_MAX_PAGES = 10;      // 2000 tickets: past that something is off
+/**
+ * The frontend's shared "seen" marks, { ticketId: last activity seen }, kept
+ * by the frontend itself at /seen (same host, same key). A ticket is unread
+ * when its last activity is later than that, or it was never seen: the
+ * frontend's own rule (isTicketNew). Both are "YYYY-MM-DD HH:MM:SS" UTC, so
+ * they compare as strings.
+ */
+async function getSeen(cfg) {
+  try {
+    const r = await fetch(new URL(cfg.url).origin + '/seen', { headers: { 'X-API-Key': cfg.key }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return j && typeof j === 'object' ? j : null;
+  } catch (e) { return null; }
+}
+
+/** Seen for the whole team, as the frontend does when a ticket is opened. */
+async function markSeen(dbId) {
+  const cfg = config();
+  if (!cfg || !cache) return;
+  const t = cache.data.tickets.find(x => x.id === dbId);
+  if (!t || !t.activity) return;
+  try {
+    await fetch(new URL(cfg.url).origin + '/seen', {
+      method: 'POST',
+      headers: { 'X-API-Key': cfg.key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket_id: dbId, seen_at: t.activity }),
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+    t.unread = false;
+  } catch (e) { /* the mark is a convenience: the ticket still opened */ }
+}
+
 async function loadRest(cfg) {
   const q = (page) => `/tickets?queue=open&scope=work&sort_by=last_activity&sort_dir=desc&limit=${REST_LIMIT}&page=${page}`;
+  const seenP = getSeen(cfg);
   const first = await restGet(cfg, q(1));
   const pages = Math.min(Number(first.pages) || 1, REST_MAX_PAGES);
   const more = [];
   for (let p = 2; p <= pages; p++) more.push(restGet(cfg, q(p)));
   const rows = [...(first.data || []), ...(await Promise.all(more)).flatMap(j => j.data || [])];
+  const seenMap = await seenP;
   const seen = new Set();
   const tickets = [];
   for (const t of rows) {
@@ -120,10 +155,16 @@ async function loadRest(cfg) {
       department: name(t.department),
       status: name(t.status),
       overdue: !!Number(t.overdue),
-      updated: t.last_activity_at || t.updated || t.created || ''
+      updated: t.last_activity_at || t.updated || t.created || '',
+      activity: t.last_activity_at || '',
+      unread: !!(seenMap && t.last_activity_at && (!seenMap[String(id)] || t.last_activity_at > seenMap[String(id)]))
     });
   }
-  return { tickets, total: Number(first.total) || tickets.length, source: 'rest', at: new Date().toISOString() };
+  // Unread first, as the frontend shows them by default; each part keeps the
+  // order by last activity.
+  const ordered = [...tickets.filter(t => t.unread), ...tickets.filter(t => !t.unread)];
+  return { tickets: ordered, total: Number(first.total) || tickets.length, unread: seenMap ? ordered.filter(t => t.unread).length : null,
+    source: 'rest', at: new Date().toISOString() };
 }
 
 async function load(cfg) {
@@ -250,4 +291,4 @@ async function closeTicket(dbId) {
   return text;
 }
 
-module.exports = { config, openTickets, parsePage, forget, ticketDetail, closeTicket, parseTicket, htmlToText };
+module.exports = { config, openTickets, parsePage, forget, ticketDetail, closeTicket, markSeen, parseTicket, htmlToText };

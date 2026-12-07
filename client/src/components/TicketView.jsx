@@ -158,6 +158,7 @@ export function VoiceTickets({ onClose, terminalId, blocked, seenBefore = 0, onS
   };
 
   const tickets = (data && data.tickets) || [];
+  const unreadN = tickets.filter(t => t.unread).length;
   useEffect(() => { if (onSeen && tickets.length) onSeen(Math.max(...tickets.map(t => t.id))); }, [data]);
   const navH = { height: 'clamp(56px, 9vh, 72px)', '@media (orientation: landscape) and (max-height: 520px)': { height: 50 } };
 
@@ -167,7 +168,8 @@ export function VoiceTickets({ onClose, terminalId, blocked, seenBefore = 0, onS
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexShrink: 0 }}>
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Box sx={{ color: '#ddd', fontSize: '20px', fontWeight: 700 }}>{open ? 'Ticket' : 'Tickets abiertos'}</Box>
-          <Box sx={{ color: '#888', fontSize: '14px' }}>{open ? 'Lo más reciente primero' : data ? `${tickets.length} · última actividad primero` : ''}</Box>
+          <Box sx={{ color: '#888', fontSize: '14px' }}>{open ? 'Lo más reciente primero' : data
+            ? `${tickets.length}${unreadN ? ` · ${unreadN} no leído${unreadN > 1 ? 's' : ''} primero` : ''}` : ''}</Box>
         </Box>
         {!open && (
           <Box component="button" type="button" onClick={(e) => { e.stopPropagation(); buzz(); load(true); }} disabled={loading} title="Actualizar"
@@ -193,10 +195,14 @@ export function VoiceTickets({ onClose, terminalId, blocked, seenBefore = 0, onS
             {!data && !error && <Box sx={{ color: '#888', fontSize: '20px', pt: 2 }}>Leyendo osTicket…</Box>}
             {data && !tickets.length && <Box sx={{ color: '#888', fontSize: '20px', pt: 2 }}>No hay tickets abiertos.</Box>}
             {tickets.map(t => (
-              <Box key={t.id} component="button" type="button" onClick={(e) => { e.stopPropagation(); buzz(); setMsg(null); setConfirmClose(false); setOpen(t); }}
+              <Box key={t.id} component="button" type="button" onClick={(e) => {
+                e.stopPropagation(); buzz(); setMsg(null); setConfirmClose(false); setOpen(t);
+                if (t.unread) setData(d => (d ? { ...d, tickets: d.tickets.map(x => (x.id === t.id ? { ...x, unread: false } : x)) } : d));
+              }}
                 sx={{ display: 'block', width: '100%', textAlign: 'left', p: 1.5, mb: 1, borderRadius: '14px', backgroundColor: '#101010',
                   border: since && t.id > since ? '2px solid #8ab4f8' : '1px solid #2a2a2a', fontFamily: 'inherit', cursor: 'pointer', color: 'inherit' }}>
                 <Box sx={{ display: 'flex', gap: 1, alignItems: 'baseline' }}>
+                  {t.unread && <Box title="Mensajes sin leer" sx={{ width: 12, height: 12, borderRadius: '50%', backgroundColor: '#4f8cff', flexShrink: 0, alignSelf: 'center' }} />}
                   <Box sx={{ color: '#8ab4f8', fontSize: '17px', fontWeight: 700, fontFamily: 'monospace', flexShrink: 0 }}>#{t.number}</Box>
                   {since > 0 && t.id > since && (
                     <Box sx={{ px: 0.75, borderRadius: '6px', fontSize: '13px', fontWeight: 700, color: '#000', backgroundColor: '#8ab4f8', flexShrink: 0 }}>NUEVO</Box>
@@ -204,7 +210,7 @@ export function VoiceTickets({ onClose, terminalId, blocked, seenBefore = 0, onS
                   <Box sx={{ color: '#888', fontSize: '15px', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.from}</Box>
                   <Box sx={{ color: '#777', fontSize: '15px', flexShrink: 0 }}>{ago(t.updated)}</Box>
                 </Box>
-                <Box sx={{ color: '#eee', fontSize: '20px', lineHeight: 1.3, mt: 0.5, overflow: 'hidden', display: '-webkit-box',
+                <Box sx={{ color: t.unread ? '#fff' : '#eee', fontWeight: t.unread ? 700 : 400, fontSize: '20px', lineHeight: 1.3, mt: 0.5, overflow: 'hidden', display: '-webkit-box',
                   WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', wordBreak: 'break-word' }}>{t.subject}</Box>
                 {t.status && t.status !== 'Abrir' && <Box sx={{ color: '#c9a227', fontSize: '15px', mt: 0.25 }}>{t.status}</Box>}
               </Box>

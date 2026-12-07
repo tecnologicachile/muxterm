@@ -385,6 +385,8 @@ app.get('/api/tickets/:id', authenticateToken, async (req, res) => {
   try {
     const t = await osticket.ticketDetail(id);
     if (!t) return res.status(404).json({ status: 'error', message: 'osTicket no está configurado' });
+    // Read here is read in the frontend too (its shared "seen" mark).
+    osticket.markSeen(id).catch(() => {});
     res.json({ status: 'ok', ticket: t });
   } catch (e) {
     logger.error('tickets/:id: ' + e.message);

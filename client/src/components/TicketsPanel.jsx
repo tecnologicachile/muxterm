@@ -79,6 +79,13 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
   }, [open]);
 
   const tickets = (data && data.tickets) || [];
+  const unreadCount = tickets.filter(t => t.unread).length;
+  // Opening a ticket marks it read for the team (the server tells the
+  // frontend); here it stops counting at once.
+  const openTicket = (t) => {
+    setViewing(t);
+    if (t.unread) setData(d => (d ? { ...d, tickets: d.tickets.map(x => (x.id === t.id ? { ...x, unread: false } : x)) } : d));
+  };
   // Shown is seen: the badge clears, the marks stay until the panel closes.
   useEffect(() => {
     if (open && onSeen && tickets.length) onSeen(Math.max(...tickets.map(t => t.id)));
@@ -162,7 +169,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
       {ticket && (
         <Box sx={{ mt: 1, display: 'flex', gap: 1, flexWrap: 'wrap' }}>
           {!inDetail && (
-            <Box component="button" type="button" onClick={() => setViewing(ticket)}
+            <Box component="button" type="button" onClick={() => openTicket(ticket)}
               sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1, minHeight: 30, fontSize: 12, color: '#ccc',
                 backgroundColor: 'transparent', border: '1px solid #3a3a3a', borderRadius: 1, cursor: 'pointer', fontFamily: 'inherit' }}>
               <ViewIcon sx={{ fontSize: 15 }} /> Ver el ticket
@@ -214,6 +221,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 1, borderBottom: '1px solid #2a2a2a' }}>
         <Typography sx={{ fontSize: 13, fontWeight: 600, color: '#ddd', flex: 1 }}>
           Tickets abiertos{data ? <Box component="span" sx={{ color: '#888', fontWeight: 400 }}> · {tickets.length}</Box> : null}
+          {data && unreadCount > 0 ? <Box component="span" sx={{ color: '#4f8cff', fontWeight: 400 }}> · {unreadCount} no leído{unreadCount > 1 ? 's' : ''}</Box> : null}
         </Typography>
         <IconButton size="small" onClick={() => load(true)} disabled={loading} title="Actualizar" sx={{ color: '#888' }}>
           <RefreshIcon sx={{ fontSize: 17, animation: loading ? 'mxspin 1s linear infinite' : 'none', '@keyframes mxspin': { to: { transform: 'rotate(360deg)' } } }} />
@@ -277,6 +285,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
             borderLeft: since && t.id > since ? '3px solid #8ab4f8' : '3px solid transparent'
           }}>
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'baseline' }}>
+              {t.unread && <Box component="span" title="Mensajes sin leer" sx={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: '#4f8cff', flexShrink: 0, alignSelf: 'center' }} />}
               <Typography sx={{ fontSize: 12, fontWeight: 700, color: '#8ab4f8', fontFamily: 'monospace', flexShrink: 0 }}>#{t.number}</Typography>
               {since > 0 && t.id > since && <Box component="span" sx={{ px: 0.6, py: '1px', borderRadius: 1, fontSize: 10, fontWeight: 700, color: '#000', backgroundColor: '#8ab4f8', fontFamily: 'inherit', verticalAlign: 'middle' }}>NUEVO</Box>}
               <Typography sx={{ fontSize: 11, color: '#777', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -284,7 +293,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
               </Typography>
               <Typography sx={{ fontSize: 11, color: '#666', flexShrink: 0 }} title={t.updated}>{ago(t.updated)}</Typography>
             </Box>
-            <Typography sx={{ fontSize: 13, color: '#ddd', lineHeight: 1.3, mt: 0.25, overflow: 'hidden', display: '-webkit-box',
+            <Typography sx={{ fontSize: 13, color: t.unread ? '#fff' : '#ddd', fontWeight: t.unread ? 700 : 400, lineHeight: 1.3, mt: 0.25, overflow: 'hidden', display: '-webkit-box',
               WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', wordBreak: 'break-word' }}>
               {t.subject}
             </Typography>
@@ -300,8 +309,8 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
 
         {data && (
           <Typography sx={{ fontSize: 11, color: '#555', px: 1.5, py: 1.5, textAlign: 'center' }}>
-            La cola de trabajo de osTicket (abiertos, en espera y en gestión), sin monitoreo, boletines ni administración,
-            {' '}por última actividad.{data.source === 'mcp' ? ' Solo los más recientes: para otro, escribe su número arriba.' : ''}
+            La cola de trabajo de osTicket (abiertos, en espera y en gestión), sin monitoreo, boletines ni administración:
+            {' '}los no leídos primero y luego por mensaje del cliente más reciente, como en el frontend.{data.source === 'mcp' ? ' Solo los más recientes: para otro, escribe su número arriba.' : ''}
           </Typography>
         )}
       </Box>
