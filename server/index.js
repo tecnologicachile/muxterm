@@ -377,6 +377,21 @@ app.get('/api/tickets', authenticateToken, async (req, res) => {
   }
 });
 
+// One ticket to read: header and messages as plain text, newest first.
+app.get('/api/tickets/:id', authenticateToken, async (req, res) => {
+  if (!isAdminReq(req)) return res.status(403).json({ status: 'error', message: 'Admin only' });
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ status: 'error', message: 'Ticket inválido' });
+  try {
+    const t = await osticket.ticketDetail(id);
+    if (!t) return res.status(404).json({ status: 'error', message: 'osTicket no está configurado' });
+    res.json({ status: 'ok', ticket: t });
+  } catch (e) {
+    logger.error('tickets/:id: ' + e.message);
+    res.status(502).json({ status: 'error', message: 'No se pudo leer el ticket: ' + e.message });
+  }
+});
+
 app.post('/api/tickets/send', authenticateToken, (req, res) => {
   try {
     if (!isAdminReq(req)) return res.status(403).json({ status: 'error', message: 'Admin only' });

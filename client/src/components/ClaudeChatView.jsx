@@ -20,6 +20,7 @@ import {
   Pause as PauseIcon,
   Replay10 as Replay10Icon,
   Undo as UndoIcon,
+  ConfirmationNumber as TicketIcon,
   MenuBook as ReadIcon,
   ChevronLeft as PrevIcon,
   Forward10 as Forward10Icon,
@@ -72,6 +73,7 @@ function CopyButton({ text, title = 'Copiar', sx }) {
 import { useSocket } from '../utils/SocketContext';
 import { toSpeech, speak, stopSpeaking, speechSupported, silentLoopUri, fetchSpeechUrl, speechChunks, repliesToRead } from '../utils/speech';
 import { fold, queryWords, rangesIn, setHighlight, hitLabel } from '../utils/chatSearch';
+import { VoiceTickets } from './TicketView';
 
 /**
  * Rich view of the Claude Code session running in a terminal.
@@ -1040,11 +1042,12 @@ const SHORT = '@media (orientation: landscape) and (max-height: 520px)';
 
 export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
   speaking, paused, onPlay, onPause, onStop, onSeek, autoSpeak, onToggleAuto, link, speechError, onExit, pick,
-  suggestion, onSendSuggestion, sendingSuggestion, rate, onCycleRate, replies }) {
+  suggestion, onSendSuggestion, sendingSuggestion, rate, onCycleRate, replies, tickets }) {
   const [picking, setPicking] = useState(false);
   const [reading, setReading] = useState(false);
+  const [ticketing, setTicketing] = useState(false);
   // Recording needs its Enviar buttons on screen.
-  useEffect(() => { if (recording) { setPicking(false); setReading(false); } }, [recording]);
+  useEffect(() => { if (recording) { setPicking(false); setReading(false); setTicketing(false); } }, [recording]);
   const elapsed = working ? activityEs(activity, true) : '';
   const status = link === 'down' ? { text: 'Sin conexión', color: '#ffa726' }
     : recording ? { text: 'Grabando', color: '#ff5a5a' }
@@ -1161,7 +1164,15 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
           <Box component="button" type="button" onClick={() => { buzz(); onInterrupt(); }} title="Detener a Claude, como Esc en el terminal"
             sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.5, px: 1.25, height: 44, borderRadius: '10px',
               color: '#ffa726', backgroundColor: 'rgba(255,167,38,0.10)', border: '1px solid #8a5a14', fontSize: '14px', fontFamily: 'inherit', cursor: 'pointer' }}>
-            <StopIcon sx={{ fontSize: 20 }} /> Detener a Claude
+            <StopIcon sx={{ fontSize: 20 }} /> Detener<Box component="span" sx={{ '@media (max-width: 420px)': { display: 'none' } }}>&nbsp;a Claude</Box>
+          </Box>
+        )}
+        {tickets && (
+          <Box component="button" type="button" onClick={(e) => { e.stopPropagation(); buzz(); setTicketing(true); }}
+            disabled={recording} title="Tickets abiertos de osTicket, en letra grande"
+            sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 44, height: 44, borderRadius: '10px',
+              color: '#8ab4f8', backgroundColor: '#141414', border: '1px solid #444', cursor: 'pointer', '&:disabled': { opacity: 0.3 } }}>
+            <TicketIcon sx={{ fontSize: 22 }} />
           </Box>
         )}
         {replies && (
@@ -1170,7 +1181,7 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
             sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.5, px: 1.25, height: 44, borderRadius: '10px',
               color: '#ddd', backgroundColor: '#141414', border: '1px solid #444', fontSize: '15px', fontWeight: 600, fontFamily: 'inherit',
               cursor: 'pointer', '&:disabled': { opacity: 0.3 } }}>
-            <ReadIcon sx={{ fontSize: 22 }} /> Leer
+            <ReadIcon sx={{ fontSize: 22 }} /><Box component="span" sx={working ? { '@media (max-width: 420px)': { display: 'none' } } : undefined}>Leer</Box>
           </Box>
         )}
         <Box component="button" type="button" onClick={onExit} title="Volver a la conversación"
@@ -1285,6 +1296,9 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
       )}
       </Box>
       </Box>
+      {ticketing && tickets && (
+        <VoiceTickets onClose={() => setTicketing(false)} terminalId={tickets.terminalId} blocked={!!waiting} />
+      )}
       {reading && replies && (
         <ReplyReader replies={replies} onClose={() => setReading(false)} speaking={speaking} paused={paused} onPause={onPause} />
       )}
@@ -2823,6 +2837,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
           rate={rate}
           onCycleRate={cycleRate}
           replies={replyTexts}
+          tickets={voiceNav && voiceNav.tickets && terminalId ? { terminalId } : null}
         />
       )}
 

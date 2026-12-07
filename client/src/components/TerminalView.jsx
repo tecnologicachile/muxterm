@@ -507,6 +507,7 @@ function TerminalView() {
     return cs.waiting ? 'waiting' : cs.busy ? 'busy' : 'idle';
   };
   const voiceNav = {
+    tickets: ticketsEnabled,
     targets: voiceTargets.map(p => ({
       id: p.id,
       name: p.name || 'Conversación',

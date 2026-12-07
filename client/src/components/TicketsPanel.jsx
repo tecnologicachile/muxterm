@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Typography, IconButton } from '@mui/material';
-import { Close as CloseIcon, Refresh as RefreshIcon, Send as SendIcon } from '@mui/icons-material';
+import { Close as CloseIcon, Refresh as RefreshIcon, Send as SendIcon, ChevronLeft as BackIcon, Article as ViewIcon } from '@mui/icons-material';
+import { TicketDetail } from './TicketView';
 
 /**
  * osTicket's open tickets, newest first, and one action: have a Claude
@@ -38,6 +39,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const [sent, setSent] = useState({});              // number -> { terminalId, at }
+  const [viewing, setViewing] = useState(null);      // the ticket being read
   const reqRef = useRef(0);
 
   const load = async (fresh) => {
@@ -66,7 +68,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
 
   // Each time it opens, the destination starts as the conversation in view.
   useEffect(() => {
-    if (!open) { setPicked(null); setSendError(''); return; }
+    if (!open) { setPicked(null); setSendError(''); setViewing(null); return; }
     const here = targets.find(t => t.terminalId === activeTerminalId);
     setDest(here ? here.terminalId : '');
   }, [open]);
@@ -110,7 +112,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
 
   const pick = (number) => { setSendError(''); setPicked(p => (p === number ? null : number)); };
 
-  const actionRow = (number) => (
+  const actionRow = (number, ticket) => (
     <Box onClick={(e) => e.stopPropagation()} sx={{ mt: 1, p: 1, borderRadius: 1, backgroundColor: '#0b0b0b', border: '1px solid #2e2e2e', cursor: 'default' }}>
       <Typography sx={{ fontSize: 12, color: '#aaa', mb: 0.75 }}>
         Se escribe «Revisa el ticket #{number}» en:
@@ -133,6 +135,13 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
           <SendIcon sx={{ fontSize: 16 }} /> {sending ? 'Enviando…' : 'Enviar'}
         </Box>
       </Box>
+      {ticket && (
+        <Box component="button" type="button" onClick={() => setViewing(ticket)}
+          sx={{ mt: 1, display: 'flex', alignItems: 'center', gap: 0.5, px: 1, minHeight: 30, fontSize: 12, color: '#ccc',
+            backgroundColor: 'transparent', border: '1px solid #3a3a3a', borderRadius: 1, cursor: 'pointer', fontFamily: 'inherit' }}>
+          <ViewIcon sx={{ fontSize: 15 }} /> Ver el ticket
+        </Box>
+      )}
       {!targets.length && <Typography sx={{ fontSize: 12, color: '#ffa726', mt: 0.75 }}>No hay conversaciones con Claude abiertas.</Typography>}
       {blocked && <Typography sx={{ fontSize: 12, color: '#ffa726', mt: 0.75 }}>Esa conversación espera tu respuesta a una pregunta de Claude. Contéstala primero o elige otra.</Typography>}
       {sendError && <Typography sx={{ fontSize: 12, color: '#ff6b6b', mt: 0.75 }}>{sendError}</Typography>}
@@ -169,6 +178,26 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
         <IconButton size="small" onClick={onClose} title="Cerrar" sx={{ color: '#888' }}><CloseIcon sx={{ fontSize: 16 }} /></IconButton>
       </Box>
 
+      {viewing && (
+        <>
+          <Box sx={{ px: 1.5, py: 0.75, borderBottom: '1px solid #2a2a2a' }}>
+            <Box component="button" type="button" onClick={() => setViewing(null)}
+              sx={{ display: 'flex', alignItems: 'center', gap: 0.25, px: 0.5, minHeight: 30, fontSize: 12, color: '#ccc',
+                backgroundColor: 'transparent', border: 'none', cursor: 'pointer', fontFamily: 'inherit' }}>
+              <BackIcon sx={{ fontSize: 18 }} /> Volver a la lista
+            </Box>
+          </Box>
+          <Box sx={{ flex: 1, overflowY: 'auto', px: 1.5, py: 1.25, '&::-webkit-scrollbar': { width: 10 }, '&::-webkit-scrollbar-thumb': { backgroundColor: '#333' } }}>
+            <TicketDetail dbId={viewing.id} summary={viewing} />
+          </Box>
+          <Box sx={{ px: 1.5, pb: 1.25, borderTop: '1px solid #2a2a2a' }}>
+            {actionRow(viewing.number)}
+            {sentNote(viewing.number)}
+          </Box>
+        </>
+      )}
+
+      {!viewing && (<>
       <Box sx={{ px: 1.5, py: 1, borderBottom: '1px solid #2a2a2a' }}>
         <Box component="input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filtrar por número, asunto o cliente"
           sx={{ width: '100%', boxSizing: 'border-box', minHeight: 34, px: 1, fontSize: 13, color: '#eee', backgroundColor: '#161616',
@@ -214,7 +243,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
             <Typography sx={{ fontSize: 11, color: t.assignee ? '#888' : '#ffa726', mt: 0.25 }}>
               {t.assignee ? `Asignado a ${t.assignee}` : 'Sin asignar'}
             </Typography>
-            {picked === t.number && actionRow(t.number)}
+            {picked === t.number && actionRow(t.number, t)}
             {sentNote(t.number)}
           </Box>
         ))}
@@ -226,6 +255,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
           </Typography>
         )}
       </Box>
+      </>)}
     </Box>
   );
 }

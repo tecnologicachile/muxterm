@@ -112,6 +112,71 @@ async function openTickets({ fresh = false } = {}) {
   return { configured: true, ...(await inflight) };
 }
 
-function forget() { cache = null; lastPages = null; }
+function forget() { cache = null; lastPages = null; detailCache.clear(); }
 
-module.exports = { config, openTickets, parsePage, forget };
+// Ticket bodies come as the mail's HTML: plain text is what a reader needs.
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+function htmlToText(html) {
+  return String(html || '')
+    .replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '\n• ')
+    .replace(/<\/(p|div|li|tr|h[1-6]|blockquote|table)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, e) => {
+      if (e[0] === '#') { const n = e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10); return isFinite(n) ? String.fromCodePoint(n) : m; }
+      return ENTITIES[e.toLowerCase()] != null ? ENTITIES[e.toLowerCase()] : m;
+    })
+    .replace(/[ \t\u00a0]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * "#999453: Subject\nStatus|…|…|Name<mail>|Assignee\nSLA:…|Created:…\n
+ *  ---thread(n)---\n[2026-12-07 18:15:31] Name: <html>…"
+ * Returns the header and the messages, newest first.
+ */
+function parseTicket(text) {
+  const s = String(text);
+  const head = s.match(/^#(\d+):\s*(.*)$/m);
+  const lines = s.split('\n');
+  const meta = (lines[1] || '').split('|');
+  const created = (s.match(/Created:([^|\n]+)/) || [])[1];
+  const body = s.slice(Math.max(0, s.indexOf('---thread')));
+  const entries = [];
+  const re = /^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] ([^:\n]+): /gm;
+  const marks = [...body.matchAll(re)];
+  marks.forEach((m, i) => {
+    const end = i + 1 < marks.length ? marks[i + 1].index : body.length;
+    const raw = body.slice(m.index + m[0].length, end);
+    let t = htmlToText(raw);
+    if (t.length > 6000) t = t.slice(0, 6000) + '…';
+    entries.push({ at: m[1], who: m[2].trim(), text: t });
+  });
+  return {
+    number: head ? head[1] : '',
+    subject: head ? head[2].trim() : '',
+    status: (meta[0] || '').trim(),
+    from: (meta[3] || '').replace(/<[^>]*>/, '').trim(),
+    assignee: (meta[4] || '').trim() === '-' ? '' : (meta[4] || '').trim(),
+    created: created ? created.trim() : '',
+    entries: entries.reverse()
+  };
+}
+
+const detailCache = new Map();   // db_id -> { at, data }
+async function ticketDetail(dbId) {
+  const cfg = config();
+  if (!cfg) return null;
+  const c = detailCache.get(dbId);
+  if (c && Date.now() - c.at < TTL_MS) return c.data;
+  const data = parseTicket(await callTool(cfg, 'get_ticket', { db_id: dbId }));
+  if (!data.number) throw new Error('No se encontró el ticket');
+  detailCache.set(dbId, { at: Date.now(), data });
+  if (detailCache.size > 50) detailCache.delete(detailCache.keys().next().value);
+  return data;
+}
+
+module.exports = { config, openTickets, parsePage, forget, ticketDetail, parseTicket, htmlToText };
