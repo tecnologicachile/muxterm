@@ -167,7 +167,7 @@ export function VoiceTickets({ onClose, terminalId, blocked, seenBefore = 0, onS
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexShrink: 0 }}>
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Box sx={{ color: '#ddd', fontSize: '20px', fontWeight: 700 }}>{open ? 'Ticket' : 'Tickets abiertos'}</Box>
-          <Box sx={{ color: '#888', fontSize: '14px' }}>{open ? 'Lo más reciente primero' : data ? `Los ${tickets.length} más recientes` : ''}</Box>
+          <Box sx={{ color: '#888', fontSize: '14px' }}>{open ? 'Lo más reciente primero' : data ? `${tickets.length} · última actividad primero` : ''}</Box>
         </Box>
         {!open && (
           <Box component="button" type="button" onClick={(e) => { e.stopPropagation(); buzz(); load(true); }} disabled={loading} title="Actualizar"
@@ -206,6 +206,7 @@ export function VoiceTickets({ onClose, terminalId, blocked, seenBefore = 0, onS
                 </Box>
                 <Box sx={{ color: '#eee', fontSize: '20px', lineHeight: 1.3, mt: 0.5, overflow: 'hidden', display: '-webkit-box',
                   WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', wordBreak: 'break-word' }}>{t.subject}</Box>
+                {t.status && t.status !== 'Abrir' && <Box sx={{ color: '#c9a227', fontSize: '15px', mt: 0.25 }}>{t.status}</Box>}
               </Box>
             ))}
           </>

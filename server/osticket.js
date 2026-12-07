@@ -1,13 +1,17 @@
 /**
- * osTicket's open tickets for the Tickets panel, read through an osTicket MCP
- * server over HTTP (the same one Claude Code uses). Optional: with no URL and
+ * osTicket's open tickets for the Tickets panel. Optional: with no URL and
  * key configured (Ajustes, admin) the panel does not show.
  *
- * The MCP lists the open queue 25 a page, oldest first, and that queue also
- * holds monitoring alerts, newsletters and the admin section (bills from
- * suppliers). The panel wants what has just arrived, so it reads the last
- * pages and leaves out the tickets those sections name. They only name their
- * latest 100 each, which covers the newest pages: the ones read here.
+ * The URL is an osTicket MCP over HTTP (the same one Claude Code uses). The
+ * list comes from the REST plugin behind it, on the same host and with the
+ * same key: queue=open&scope=work is the frontend's own work queue (open,
+ * waiting on the customer, internal), without the monitoring, newsletter and
+ * admin sections, sorted by last activity. Reading a ticket and closing one
+ * go through the MCP.
+ *
+ * Without that REST endpoint it falls back to the MCP's list, which only
+ * pages the whole open queue oldest first and has no department: the newest
+ * pages, minus the tickets those sections name (their latest 100 each).
  */
 const systemSettings = require('./system-settings');
 
@@ -77,7 +81,60 @@ let cache = null;        // { at, data }
 let inflight = null;
 let lastPages = null;    // the queue's page count, learnt from the last read
 
-async function load(cfg, again = 0) {
+// The REST plugin next to the MCP: http://host/mcp -> http://host/api/http.php/rest
+const restBase = (cfg) => { try { return new URL(cfg.url).origin + '/api/http.php/rest'; } catch (e) { return null; } };
+const name = (v) => (v && typeof v === 'object' ? (v.name || v.title || '') : (v || ''));
+
+async function restGet(cfg, path) {
+  const base = restBase(cfg);
+  if (!base) throw new Error('URL inválida');
+  const r = await fetch(base + path, { headers: { 'X-API-Key': cfg.key, Accept: 'application/json' }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  const text = await r.text();
+  let j = null;
+  try { j = JSON.parse(text); } catch (e) {}
+  if (!r.ok || !j || j.error) throw new Error((j && j.error) || `REST respondió ${r.status}`);
+  return j;
+}
+
+const REST_LIMIT = 200;
+const REST_MAX_PAGES = 10;      // 2000 tickets: past that something is off
+async function loadRest(cfg) {
+  const q = (page) => `/tickets?queue=open&scope=work&sort_by=last_activity&sort_dir=desc&limit=${REST_LIMIT}&page=${page}`;
+  const first = await restGet(cfg, q(1));
+  const pages = Math.min(Number(first.pages) || 1, REST_MAX_PAGES);
+  const more = [];
+  for (let p = 2; p <= pages; p++) more.push(restGet(cfg, q(p)));
+  const rows = [...(first.data || []), ...(await Promise.all(more)).flatMap(j => j.data || [])];
+  const seen = new Set();
+  const tickets = [];
+  for (const t of rows) {
+    const id = Number(t.id);
+    if (!id || seen.has(id)) continue;   // a ticket that moved between two pages
+    seen.add(id);
+    tickets.push({
+      id,
+      number: String(t.number || '').replace(/^#/, ''),
+      subject: String(t.subject || '').replace(/\s+/g, ' ').trim(),
+      from: name(t.user).replace(/\s+/g, ' ').trim(),
+      assignee: name(t.assignee).trim(),
+      department: name(t.department),
+      status: name(t.status),
+      overdue: !!Number(t.overdue),
+      updated: t.last_activity_at || t.updated || t.created || ''
+    });
+  }
+  return { tickets, total: Number(first.total) || tickets.length, source: 'rest', at: new Date().toISOString() };
+}
+
+async function load(cfg) {
+  try {
+    return await loadRest(cfg);
+  } catch (e) {
+    return loadMcp(cfg);
+  }
+}
+
+async function loadMcp(cfg, again = 0) {
   // The last page says how many there are; the first read has to ask page 1.
   let pages = lastPages;
   if (!pages) pages = parsePage(await callTool(cfg, 'list_tickets', { queue: 'open', page: 1 })).pages || 1;
@@ -91,13 +148,13 @@ async function load(cfg, again = 0) {
   ]);
   // The queue grew past a page boundary since last time: read it again.
   const seen = lists[0] && lists[0].pages;
-  if (seen && seen !== pages && !again) { lastPages = seen; return load(cfg, 1); }
+  if (seen && seen !== pages && !again) { lastPages = seen; return loadMcp(cfg, 1); }
   lastPages = pages;
   const skip = new Set([...idsIn(alerts), ...idsIn(news), ...idsIn(admin)]);
   const byId = new Map();
   for (const l of lists) for (const t of l.tickets) if (!skip.has(t.id)) byId.set(t.id, t);
   const tickets = [...byId.values()].sort((a, b) => b.id - a.id);
-  return { tickets, total: lists[0] ? lists[0].total : tickets.length, left: skip.size, at: new Date().toISOString() };
+  return { tickets, total: tickets.length, source: 'mcp', at: new Date().toISOString() };
 }
 
 async function openTickets({ fresh = false } = {}) {

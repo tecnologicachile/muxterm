@@ -213,7 +213,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
     }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 1, borderBottom: '1px solid #2a2a2a' }}>
         <Typography sx={{ fontSize: 13, fontWeight: 600, color: '#ddd', flex: 1 }}>
-          Tickets abiertos{data ? <Box component="span" sx={{ color: '#888', fontWeight: 400 }}> · {tickets.length} más recientes</Box> : null}
+          Tickets abiertos{data ? <Box component="span" sx={{ color: '#888', fontWeight: 400 }}> · {tickets.length}</Box> : null}
         </Typography>
         <IconButton size="small" onClick={() => load(true)} disabled={loading} title="Actualizar" sx={{ color: '#888' }}>
           <RefreshIcon sx={{ fontSize: 17, animation: loading ? 'mxspin 1s linear infinite' : 'none', '@keyframes mxspin': { to: { transform: 'rotate(360deg)' } } }} />
@@ -257,7 +257,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
         {typedNumber && (
           <Box onClick={() => pick(typedNumber)} sx={{ px: 1.5, py: 1, borderBottom: '1px solid #222', cursor: 'pointer', '&:hover': { backgroundColor: 'rgba(255,255,255,0.03)' } }}>
             <Typography sx={{ fontSize: 13, color: '#ddd' }}>Enviar el ticket <b>#{typedNumber}</b></Typography>
-            <Typography sx={{ fontSize: 11, color: '#777' }}>No está entre los más recientes; se envía igual por su número.</Typography>
+            <Typography sx={{ fontSize: 11, color: '#777' }}>No está en la cola de abiertos; se envía igual por su número.</Typography>
             {picked === typedNumber && actionRow(typedNumber)}
             {sentNote(typedNumber)}
           </Box>
@@ -288,8 +288,10 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
               WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', wordBreak: 'break-word' }}>
               {t.subject}
             </Typography>
-            <Typography sx={{ fontSize: 11, color: t.assignee ? '#888' : '#ffa726', mt: 0.25 }}>
-              {t.assignee ? `Asignado a ${t.assignee}` : 'Sin asignar'}
+            <Typography sx={{ fontSize: 11, color: '#888', mt: 0.25 }}>
+              <Box component="span" sx={{ color: t.assignee ? '#888' : '#ffa726' }}>{t.assignee ? `Asignado a ${t.assignee}` : 'Sin asignar'}</Box>
+              {t.department ? ` · ${t.department}` : ''}
+              {t.status && t.status !== 'Abrir' && <Box component="span" sx={{ color: '#c9a227' }}> · {t.status}</Box>}
             </Typography>
             {picked === t.number && actionRow(t.number, t)}
             {sentNote(t.number)}
@@ -298,8 +300,8 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
 
         {data && (
           <Typography sx={{ fontSize: 11, color: '#555', px: 1.5, py: 1.5, textAlign: 'center' }}>
-            Los más recientes de la cola de abiertos, sin alertas de monitoreo, boletines ni administración.
-            {' '}Para uno más antiguo, escribe su número arriba.
+            La cola de trabajo de osTicket (abiertos, en espera y en gestión), sin monitoreo, boletines ni administración,
+            {' '}por última actividad.{data.source === 'mcp' ? ' Solo los más recientes: para otro, escribe su número arriba.' : ''}
           </Typography>
         )}
       </Box>
