@@ -392,6 +392,22 @@ app.get('/api/tickets/:id', authenticateToken, async (req, res) => {
   }
 });
 
+// Close a ticket from the panel or modo voz (the client asks twice first).
+app.post('/api/tickets/:id/close', authenticateToken, async (req, res) => {
+  if (!isAdminReq(req)) return res.status(403).json({ status: 'error', message: 'Admin only' });
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ status: 'error', message: 'Ticket inválido' });
+  try {
+    const r = await osticket.closeTicket(id);
+    if (r == null) return res.status(404).json({ status: 'error', message: 'osTicket no está configurado' });
+    logger.info(`ticket ${id} cerrado desde MuxTerm por el usuario ${req.user.id}: ${String(r).slice(0, 120)}`);
+    res.json({ status: 'ok', message: String(r).slice(0, 300) });
+  } catch (e) {
+    logger.error('tickets/close: ' + e.message);
+    res.status(502).json({ status: 'error', message: 'No se pudo cerrar el ticket: ' + e.message });
+  }
+});
+
 app.post('/api/tickets/send', authenticateToken, (req, res) => {
   try {
     if (!isAdminReq(req)) return res.status(403).json({ status: 'error', message: 'Admin only' });

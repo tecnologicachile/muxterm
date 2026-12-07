@@ -29,6 +29,7 @@ import {
 } from '@mui/icons-material';
 import ActivityTray from './ActivityTray';
 import TicketsPanel from './TicketsPanel';
+import useNewTickets from '../utils/useNewTickets';
 import UpdaterPanel from './UpdaterPanel';
 import useActivity from '../utils/useActivity';
 import { toneUri } from '../utils/speech';
@@ -107,6 +108,7 @@ function TerminalView() {
   // osTicket's open tickets, when an admin has set it up in Ajustes.
   const [ticketsOpen, setTicketsOpen] = useState(false);
   const [ticketsEnabled, setTicketsEnabled] = useState(false);
+  const newTickets = useNewTickets(ticketsEnabled);
   const [notifyPref, setNotifyPref] = useState(() => {
     try { return localStorage.getItem('muxterm-notify') === '1'; } catch (e) { return false; }
   });
@@ -507,7 +509,7 @@ function TerminalView() {
     return cs.waiting ? 'waiting' : cs.busy ? 'busy' : 'idle';
   };
   const voiceNav = {
-    tickets: ticketsEnabled,
+    tickets: ticketsEnabled ? { fresh: newTickets.count, seen: newTickets.seen, onSeen: newTickets.markSeen } : null,
     targets: voiceTargets.map(p => ({
       id: p.id,
       name: p.name || 'Conversación',
@@ -1578,10 +1580,16 @@ function TerminalView() {
                 color="inherit"
                 size="small"
                 onClick={() => { setTrayOpen(false); setTicketsOpen(v => !v); }}
-                sx={{ ml: 1, color: ticketsOpen ? '#8ab4f8' : 'inherit' }}
-                title="Tickets abiertos de osTicket"
+                sx={{ ml: 1, position: 'relative', color: ticketsOpen ? '#8ab4f8' : 'inherit' }}
+                title={newTickets.count ? `Tickets abiertos de osTicket: ${newTickets.count} nuevo${newTickets.count > 1 ? 's' : ''}` : 'Tickets abiertos de osTicket'}
               >
                 <TicketIcon sx={{ fontSize: 18 }} />
+                {newTickets.count > 0 && (
+                  <Box sx={{
+                    position: 'absolute', top: 0, right: 0, minWidth: 16, height: 16, px: '4px', borderRadius: 8,
+                    backgroundColor: '#8ab4f8', color: '#000', fontSize: 10, fontWeight: 700, lineHeight: '16px', textAlign: 'center'
+                  }}>{newTickets.count}</Box>
+                )}
               </IconButton>
             )}
 
@@ -1640,6 +1648,8 @@ function TerminalView() {
            activeTerminalId={(panels.find(p => p.id === activePanel) || {}).terminalId}
            onGoTo={goToTerminal}
            isMobile={isMobile}
+           seenBefore={newTickets.seen}
+           onSeen={newTickets.markSeen}
          />
          <ActivityTray
            open={trayOpen}

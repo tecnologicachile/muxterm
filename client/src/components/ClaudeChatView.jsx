@@ -1169,10 +1169,15 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
         )}
         {tickets && (
           <Box component="button" type="button" onClick={(e) => { e.stopPropagation(); buzz(); setTicketing(true); }}
-            disabled={recording} title="Tickets abiertos de osTicket, en letra grande"
-            sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 44, height: 44, borderRadius: '10px',
-              color: '#8ab4f8', backgroundColor: '#141414', border: '1px solid #444', cursor: 'pointer', '&:disabled': { opacity: 0.3 } }}>
+            disabled={recording} title={tickets.fresh ? `Tickets abiertos: ${tickets.fresh} nuevo${tickets.fresh > 1 ? 's' : ''}` : 'Tickets abiertos de osTicket, en letra grande'}
+            sx={{ flexShrink: 0, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', width: 44, height: 44, borderRadius: '10px',
+              color: '#8ab4f8', backgroundColor: tickets.fresh ? 'rgba(138,180,248,0.15)' : '#141414', border: `1px solid ${tickets.fresh ? '#8ab4f8' : '#444'}`,
+              cursor: 'pointer', '&:disabled': { opacity: 0.3 } }}>
             <TicketIcon sx={{ fontSize: 22 }} />
+            {tickets.fresh > 0 && (
+              <Box component="span" sx={{ position: 'absolute', top: -6, right: -6, minWidth: 20, height: 20, px: '5px', borderRadius: 10,
+                backgroundColor: '#8ab4f8', color: '#000', fontSize: 12, fontWeight: 700, lineHeight: '20px', textAlign: 'center' }}>{tickets.fresh}</Box>
+            )}
           </Box>
         )}
         {replies && (
@@ -1297,7 +1302,8 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
       </Box>
       </Box>
       {ticketing && tickets && (
-        <VoiceTickets onClose={() => setTicketing(false)} terminalId={tickets.terminalId} blocked={!!waiting} />
+        <VoiceTickets onClose={() => setTicketing(false)} terminalId={tickets.terminalId} blocked={!!waiting}
+          seenBefore={tickets.seen} onSeen={tickets.onSeen} />
       )}
       {reading && replies && (
         <ReplyReader replies={replies} onClose={() => setReading(false)} speaking={speaking} paused={paused} onPause={onPause} />
@@ -2837,7 +2843,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
           rate={rate}
           onCycleRate={cycleRate}
           replies={replyTexts}
-          tickets={voiceNav && voiceNav.tickets && terminalId ? { terminalId } : null}
+          tickets={voiceNav && voiceNav.tickets && terminalId ? { terminalId, ...voiceNav.tickets } : null}
         />
       )}
 

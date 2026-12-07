@@ -179,4 +179,18 @@ async function ticketDetail(dbId) {
   return data;
 }
 
-module.exports = { config, openTickets, parsePage, forget, ticketDetail, parseTicket, htmlToText };
+/**
+ * Close a ticket (osTicket's own "closed" status, as from its frontend).
+ * It leaves the cached list at once, so the panel does not show it again
+ * until osTicket says it is open.
+ */
+async function closeTicket(dbId) {
+  const cfg = config();
+  if (!cfg) return null;
+  const text = await callTool(cfg, 'change_ticket_status', { db_id: dbId, status: 'closed' });
+  detailCache.delete(dbId);
+  if (cache) cache.data = { ...cache.data, tickets: cache.data.tickets.filter(t => t.id !== dbId) };
+  return text;
+}
+
+module.exports = { config, openTickets, parsePage, forget, ticketDetail, closeTicket, parseTicket, htmlToText };

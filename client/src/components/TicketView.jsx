@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Box } from '@mui/material';
 import {
-  Close as CloseIcon, Send as SendIcon, ChevronLeft as BackIcon, Refresh as RefreshIcon
+  Close as CloseIcon, Send as SendIcon, ChevronLeft as BackIcon, Refresh as RefreshIcon, TaskAlt as DoneIcon
 } from '@mui/icons-material';
 
 /**
@@ -24,6 +24,17 @@ const ago = (s) => {
   if (sec < 86400) return `hace ${Math.round(sec / 3600)} h`;
   return `hace ${Math.round(sec / 86400)} d`;
 };
+
+/** Close a ticket in osTicket. Resolves to null when done, or the error to show. */
+export async function closeTicket(dbId) {
+  try {
+    const r = await fetch(`/api/tickets/${dbId}/close`, { method: 'POST', headers: { Authorization: `Bearer ${token()}` } });
+    const d = await r.json().catch(() => ({}));
+    return !r.ok || d.status === 'error' ? (d.message || `Error ${r.status}`) : null;
+  } catch (e) {
+    return 'Sin conexión con el servidor';
+  }
+}
 
 export function useTicket(dbId) {
   const [state, setState] = useState({ ticket: null, error: '', loading: false });
@@ -93,13 +104,16 @@ function Btn({ onClick, children, disabled, color = '#ddd', bg = '#141414', bord
  * while that conversation waits on an answer from you (the Enter would
  * answer it).
  */
-export function VoiceTickets({ onClose, terminalId, blocked }) {
+export function VoiceTickets({ onClose, terminalId, blocked, seenBefore = 0, onSeen }) {
+  const [since] = useState(seenBefore);         // newer than this came in since you last looked
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(null);       // the ticket being read
   const [sending, setSending] = useState(false);
   const [msg, setMsg] = useState(null);         // { ok, text }
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [closing, setClosing] = useState(false);
 
   const load = (fresh) => {
     setLoading(true);
@@ -130,7 +144,21 @@ export function VoiceTickets({ onClose, terminalId, blocked }) {
     }
   };
 
+  const doClose = async () => {
+    if (!open || closing) return;
+    if (!confirmClose) { setConfirmClose(true); setMsg(null); return; }
+    setClosing(true);
+    const err = await closeTicket(open.id);
+    setClosing(false); setConfirmClose(false);
+    if (err) { setMsg({ ok: false, text: err }); return; }
+    const n = open.number;
+    setData(d => (d ? { ...d, tickets: d.tickets.filter(t => t.id !== open.id) } : d));
+    setOpen(null);
+    setMsg({ ok: true, text: `Ticket #${n} cerrado` });
+  };
+
   const tickets = (data && data.tickets) || [];
+  useEffect(() => { if (onSeen && tickets.length) onSeen(Math.max(...tickets.map(t => t.id))); }, [data]);
   const navH = { height: 'clamp(56px, 9vh, 72px)', '@media (orientation: landscape) and (max-height: 520px)': { height: 50 } };
 
   return (
@@ -151,7 +179,7 @@ export function VoiceTickets({ onClose, terminalId, blocked }) {
         <Box component="button" type="button" onClick={(e) => { e.stopPropagation(); buzz(); onClose(); }} title="Volver a los botones"
           sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.75, px: 2, height: 56, borderRadius: '14px',
             color: '#ddd', backgroundColor: '#141414', border: '2px solid #333', fontSize: '19px', fontWeight: 600, fontFamily: 'inherit', cursor: 'pointer' }}>
-          <CloseIcon sx={{ fontSize: 26 }} /> Cerrar
+          <CloseIcon sx={{ fontSize: 26 }} /> Salir
         </Box>
       </Box>
 
@@ -160,15 +188,19 @@ export function VoiceTickets({ onClose, terminalId, blocked }) {
           <TicketDetail dbId={open.id} summary={open} big />
         ) : (
           <>
+            {msg && msg.ok && <Box sx={{ color: '#00e676', fontSize: '19px', pb: 1.5 }}>{msg.text}</Box>}
             {error && <Box sx={{ color: '#ff6b6b', fontSize: '19px', pt: 2 }}>{error}</Box>}
             {!data && !error && <Box sx={{ color: '#888', fontSize: '20px', pt: 2 }}>Leyendo osTicket…</Box>}
             {data && !tickets.length && <Box sx={{ color: '#888', fontSize: '20px', pt: 2 }}>No hay tickets abiertos.</Box>}
             {tickets.map(t => (
-              <Box key={t.id} component="button" type="button" onClick={(e) => { e.stopPropagation(); buzz(); setMsg(null); setOpen(t); }}
+              <Box key={t.id} component="button" type="button" onClick={(e) => { e.stopPropagation(); buzz(); setMsg(null); setConfirmClose(false); setOpen(t); }}
                 sx={{ display: 'block', width: '100%', textAlign: 'left', p: 1.5, mb: 1, borderRadius: '14px', backgroundColor: '#101010',
-                  border: '1px solid #2a2a2a', fontFamily: 'inherit', cursor: 'pointer', color: 'inherit' }}>
+                  border: since && t.id > since ? '2px solid #8ab4f8' : '1px solid #2a2a2a', fontFamily: 'inherit', cursor: 'pointer', color: 'inherit' }}>
                 <Box sx={{ display: 'flex', gap: 1, alignItems: 'baseline' }}>
                   <Box sx={{ color: '#8ab4f8', fontSize: '17px', fontWeight: 700, fontFamily: 'monospace', flexShrink: 0 }}>#{t.number}</Box>
+                  {since > 0 && t.id > since && (
+                    <Box sx={{ px: 0.75, borderRadius: '6px', fontSize: '13px', fontWeight: 700, color: '#000', backgroundColor: '#8ab4f8', flexShrink: 0 }}>NUEVO</Box>
+                  )}
                   <Box sx={{ color: '#888', fontSize: '15px', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.from}</Box>
                   <Box sx={{ color: '#777', fontSize: '15px', flexShrink: 0 }}>{ago(t.updated)}</Box>
                 </Box>
@@ -182,19 +214,27 @@ export function VoiceTickets({ onClose, terminalId, blocked }) {
 
       {open && (
         <>
-          {(msg || blocked) && (
-            <Box sx={{ flexShrink: 0, fontSize: '17px', color: msg && msg.ok ? '#00e676' : '#ffa726' }}>
-              {msg ? msg.text : 'Claude espera tu respuesta en esta conversación: contéstala primero.'}
+          {(msg || blocked || confirmClose) && (
+            <Box sx={{ flexShrink: 0, fontSize: '17px', color: confirmClose ? '#ff8a80' : msg && msg.ok ? '#00e676' : '#ffa726' }}>
+              {confirmClose ? `¿Cerrar el ticket #${open.number}? Toca «Sí, cerrar» para confirmar.`
+                : msg ? msg.text : 'Claude espera tu respuesta en esta conversación: contéstala primero.'}
             </Box>
           )}
           <Box sx={{ display: 'flex', gap: 1.25, flexShrink: 0, ...navH }}>
-            <Btn onClick={() => { setOpen(null); setMsg(null); }} title="Volver a la lista">
-              <BackIcon sx={{ fontSize: 32 }} /> Lista
+            <Btn onClick={() => { if (confirmClose) { setConfirmClose(false); return; } setOpen(null); setMsg(null); }}
+              title={confirmClose ? 'No cerrar' : 'Volver a la lista'} sx={{ flex: confirmClose ? 1 : 0.8, flexDirection: 'column', gap: 0, fontSize: '16px' }}>
+              <BackIcon sx={{ fontSize: 28 }} /> {confirmClose ? 'No' : 'Lista'}
             </Btn>
-            <Btn onClick={send} disabled={sending || blocked || !terminalId || (msg && msg.ok)} color="#00e676" bg="rgba(0,230,118,0.12)" border="#00aa55"
-              title={`Escribir «Revisa el ticket #${open.number}» en esta conversación`} sx={{ flex: 2 }}>
-              <SendIcon sx={{ fontSize: 28 }} /> {sending ? 'Enviando…' : 'Que Claude lo revise'}
+            <Btn onClick={doClose} disabled={closing || sending} color="#ff8a80" bg={confirmClose ? 'rgba(255,82,82,0.22)' : 'rgba(255,82,82,0.08)'} border={confirmClose ? '#ff5252' : '#7a2e2e'}
+              title={confirmClose ? `Cerrar el ticket #${open.number} en osTicket` : 'Cerrar el ticket (pide confirmación)'} sx={{ flex: confirmClose ? 1.4 : 1, flexDirection: 'column', gap: 0, fontSize: '16px' }}>
+              <DoneIcon sx={{ fontSize: 28 }} /> {closing ? 'Cerrando…' : confirmClose ? 'Sí, cerrar' : 'Cerrar'}
             </Btn>
+            {!confirmClose && (
+              <Btn onClick={send} disabled={sending || closing || blocked || !terminalId || (msg && msg.ok)} color="#00e676" bg="rgba(0,230,118,0.12)" border="#00aa55"
+                title={`Escribir «Revisa el ticket #${open.number}» en esta conversación`} sx={{ flex: 2, flexDirection: 'column', gap: 0, fontSize: '16px', lineHeight: 1.15 }}>
+                <SendIcon sx={{ fontSize: 26 }} /> {sending ? 'Enviando…' : 'Enviar a Claude'}
+              </Btn>
+            )}
           </Box>
         </>
       )}

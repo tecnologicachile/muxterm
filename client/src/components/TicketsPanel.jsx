@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Typography, IconButton } from '@mui/material';
-import { Close as CloseIcon, Refresh as RefreshIcon, Send as SendIcon, ChevronLeft as BackIcon, Article as ViewIcon } from '@mui/icons-material';
-import { TicketDetail } from './TicketView';
+import { Close as CloseIcon, Refresh as RefreshIcon, Send as SendIcon, ChevronLeft as BackIcon, Article as ViewIcon, TaskAlt as DoneIcon } from '@mui/icons-material';
+import { TicketDetail, closeTicket } from './TicketView';
 
 /**
  * osTicket's open tickets, newest first, and one action: have a Claude
@@ -29,7 +29,7 @@ const fold = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toL
 
 const STATE_LABEL = { waiting: 'espera tu respuesta', busy: 'trabajando', idle: 'lista' };
 
-export default function TicketsPanel({ open, onClose, getToken, targets, activeTerminalId, onGoTo, isMobile }) {
+export default function TicketsPanel({ open, onClose, getToken, targets, activeTerminalId, onGoTo, isMobile, seenBefore = 0, onSeen }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -40,6 +40,10 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
   const [sendError, setSendError] = useState('');
   const [sent, setSent] = useState({});              // number -> { terminalId, at }
   const [viewing, setViewing] = useState(null);      // the ticket being read
+  const [since, setSince] = useState(0);             // newer than this came in since you last looked
+  const [confirmClose, setConfirmClose] = useState(null);   // ticket id asked once
+  const [closing, setClosing] = useState(false);
+  const [notice, setNotice] = useState('');
   const reqRef = useRef(0);
 
   const load = async (fresh) => {
@@ -69,11 +73,16 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
   // Each time it opens, the destination starts as the conversation in view.
   useEffect(() => {
     if (!open) { setPicked(null); setSendError(''); setViewing(null); return; }
+    setSince(seenBefore);
     const here = targets.find(t => t.terminalId === activeTerminalId);
     setDest(here ? here.terminalId : '');
   }, [open]);
 
   const tickets = (data && data.tickets) || [];
+  // Shown is seen: the badge clears, the marks stay until the panel closes.
+  useEffect(() => {
+    if (open && onSeen && tickets.length) onSeen(Math.max(...tickets.map(t => t.id)));
+  }, [open, data]);
   const shown = useMemo(() => {
     const q = fold(query.trim().replace(/^#/, ''));
     if (!q) return tickets;
@@ -110,9 +119,24 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
     }
   };
 
-  const pick = (number) => { setSendError(''); setPicked(p => (p === number ? null : number)); };
+  const pick = (number) => { setSendError(''); setConfirmClose(null); setPicked(p => (p === number ? null : number)); };
 
-  const actionRow = (number, ticket) => (
+  // Two presses: "Cerrar ticket", then "Sí, cerrar #N".
+  const doClose = async (ticket) => {
+    if (closing) return;
+    if (confirmClose !== ticket.id) { setConfirmClose(ticket.id); setSendError(''); return; }
+    setClosing(true);
+    const err = await closeTicket(ticket.id);
+    setClosing(false); setConfirmClose(null);
+    if (err) { setSendError(err); return; }
+    setData(d => (d ? { ...d, tickets: d.tickets.filter(t => t.id !== ticket.id) } : d));
+    if (viewing && viewing.id === ticket.id) setViewing(null);
+    setPicked(null);
+    setNotice(`Ticket #${ticket.number} cerrado`);
+    setTimeout(() => setNotice(''), 8000);
+  };
+
+  const actionRow = (number, ticket, inDetail = false) => (
     <Box onClick={(e) => e.stopPropagation()} sx={{ mt: 1, p: 1, borderRadius: 1, backgroundColor: '#0b0b0b', border: '1px solid #2e2e2e', cursor: 'default' }}>
       <Typography sx={{ fontSize: 12, color: '#aaa', mb: 0.75 }}>
         Se escribe «Revisa el ticket #{number}» en:
@@ -136,10 +160,29 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
         </Box>
       </Box>
       {ticket && (
-        <Box component="button" type="button" onClick={() => setViewing(ticket)}
-          sx={{ mt: 1, display: 'flex', alignItems: 'center', gap: 0.5, px: 1, minHeight: 30, fontSize: 12, color: '#ccc',
-            backgroundColor: 'transparent', border: '1px solid #3a3a3a', borderRadius: 1, cursor: 'pointer', fontFamily: 'inherit' }}>
-          <ViewIcon sx={{ fontSize: 15 }} /> Ver el ticket
+        <Box sx={{ mt: 1, display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+          {!inDetail && (
+            <Box component="button" type="button" onClick={() => setViewing(ticket)}
+              sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1, minHeight: 30, fontSize: 12, color: '#ccc',
+                backgroundColor: 'transparent', border: '1px solid #3a3a3a', borderRadius: 1, cursor: 'pointer', fontFamily: 'inherit' }}>
+              <ViewIcon sx={{ fontSize: 15 }} /> Ver el ticket
+            </Box>
+          )}
+          <Box component="button" type="button" onClick={() => doClose(ticket)} disabled={closing}
+            title={confirmClose === ticket.id ? 'Cerrar el ticket en osTicket' : 'Cerrar el ticket (pide confirmación)'}
+            sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1, minHeight: 30, fontSize: 12, fontWeight: confirmClose === ticket.id ? 700 : 400,
+              color: '#ff8a80', backgroundColor: confirmClose === ticket.id ? 'rgba(255,82,82,0.18)' : 'transparent',
+              border: `1px solid ${confirmClose === ticket.id ? '#ff5252' : '#5a2a2a'}`, borderRadius: 1, cursor: 'pointer', fontFamily: 'inherit',
+              '&:disabled': { opacity: 0.5 } }}>
+            <DoneIcon sx={{ fontSize: 15 }} /> {closing && confirmClose === ticket.id ? 'Cerrando…' : confirmClose === ticket.id ? `Sí, cerrar #${ticket.number}` : 'Cerrar ticket'}
+          </Box>
+          {confirmClose === ticket.id && !closing && (
+            <Box component="button" type="button" onClick={() => setConfirmClose(null)}
+              sx={{ px: 1, minHeight: 30, fontSize: 12, color: '#aaa', backgroundColor: 'transparent', border: '1px solid #3a3a3a',
+                borderRadius: 1, cursor: 'pointer', fontFamily: 'inherit' }}>
+              No
+            </Box>
+          )}
         </Box>
       )}
       {!targets.length && <Typography sx={{ fontSize: 12, color: '#ffa726', mt: 0.75 }}>No hay conversaciones con Claude abiertas.</Typography>}
@@ -178,6 +221,9 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
         <IconButton size="small" onClick={onClose} title="Cerrar" sx={{ color: '#888' }}><CloseIcon sx={{ fontSize: 16 }} /></IconButton>
       </Box>
 
+      {notice && (
+        <Box sx={{ px: 1.5, py: 0.75, fontSize: 12, color: '#00e676', borderBottom: '1px solid #2a2a2a', backgroundColor: 'rgba(0,230,118,0.06)' }}>{notice}</Box>
+      )}
       {viewing && (
         <>
           <Box sx={{ px: 1.5, py: 0.75, borderBottom: '1px solid #2a2a2a' }}>
@@ -191,7 +237,7 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
             <TicketDetail dbId={viewing.id} summary={viewing} />
           </Box>
           <Box sx={{ px: 1.5, pb: 1.25, borderTop: '1px solid #2a2a2a' }}>
-            {actionRow(viewing.number)}
+            {actionRow(viewing.number, viewing, true)}
             {sentNote(viewing.number)}
           </Box>
         </>
@@ -227,10 +273,12 @@ export default function TicketsPanel({ open, onClose, getToken, targets, activeT
           <Box key={t.id} onClick={() => pick(t.number)} sx={{
             px: 1.5, py: 1, borderBottom: '1px solid #222', cursor: 'pointer',
             backgroundColor: picked === t.number ? 'rgba(255,255,255,0.04)' : 'transparent',
-            '&:hover': { backgroundColor: 'rgba(255,255,255,0.03)' }
+            '&:hover': { backgroundColor: 'rgba(255,255,255,0.03)' },
+            borderLeft: since && t.id > since ? '3px solid #8ab4f8' : '3px solid transparent'
           }}>
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'baseline' }}>
               <Typography sx={{ fontSize: 12, fontWeight: 700, color: '#8ab4f8', fontFamily: 'monospace', flexShrink: 0 }}>#{t.number}</Typography>
+              {since > 0 && t.id > since && <Box component="span" sx={{ px: 0.6, py: '1px', borderRadius: 1, fontSize: 10, fontWeight: 700, color: '#000', backgroundColor: '#8ab4f8', fontFamily: 'inherit', verticalAlign: 'middle' }}>NUEVO</Box>}
               <Typography sx={{ fontSize: 11, color: '#777', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {t.from}
               </Typography>
