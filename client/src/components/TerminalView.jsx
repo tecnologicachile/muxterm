@@ -24,9 +24,11 @@ import {
   Close as CloseIcon,
   NotificationsActive as BellOnIcon,
   NotificationsOff as BellOffIcon,
-  Inbox as InboxIcon
+  Inbox as InboxIcon,
+  ConfirmationNumber as TicketIcon
 } from '@mui/icons-material';
 import ActivityTray from './ActivityTray';
+import TicketsPanel from './TicketsPanel';
 import UpdaterPanel from './UpdaterPanel';
 import useActivity from '../utils/useActivity';
 import { toneUri } from '../utils/speech';
@@ -102,6 +104,9 @@ function TerminalView() {
   const activity = useActivity(socket);
   const unseen = activity.unseen;
   const [trayOpen, setTrayOpen] = useState(false);
+  // osTicket's open tickets, when an admin has set it up in Ajustes.
+  const [ticketsOpen, setTicketsOpen] = useState(false);
+  const [ticketsEnabled, setTicketsEnabled] = useState(false);
   const [notifyPref, setNotifyPref] = useState(() => {
     try { return localStorage.getItem('muxterm-notify') === '1'; } catch (e) { return false; }
   });
@@ -173,6 +178,10 @@ function TerminalView() {
   const [openaiKeySet, setOpenaiKeySet] = useState(false);
   const [openaiKeyInput, setOpenaiKeyInput] = useState('');
   const [openaiKeySaving, setOpenaiKeySaving] = useState(false);
+  const [osticketUrl, setOsticketUrl] = useState('');
+  const [osticketKeySet, setOsticketKeySet] = useState(false);
+  const [osticketKeyInput, setOsticketKeyInput] = useState('');
+  const [osticketSaving, setOsticketSaving] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
   const [diagLogs, setDiagLogs] = useState([]);
   const [diagLoading, setDiagLoading] = useState(false);
@@ -575,6 +584,20 @@ function TerminalView() {
     const w = p && windows.find(x => x.id === (p.windowId || 'w1'));
     return (w && w.name) || '';
   };
+
+  // Where a ticket can go: every pane where Claude is running, with or
+  // without modo conversación, grouped by window like the layout.
+  const ticketTargets = (() => {
+    const order = windows.map(w => w.id);
+    const at = (p) => { const i = order.indexOf(p.windowId || 'w1'); return i < 0 ? order.length : i; };
+    return panels.filter(p => p.terminalId && (claudeStatus[p.terminalId] || {}).claude)
+      .map((p, i) => ({ p, i })).sort((a, b) => (at(a.p) - at(b.p)) || (a.i - b.i))
+      .map(({ p }) => {
+        const cs = claudeStatus[p.terminalId] || {};
+        return { terminalId: p.terminalId, name: p.name || 'Conversación', where: terminalWhere(p.terminalId),
+          state: cs.waiting ? 'waiting' : cs.busy ? 'busy' : 'idle' };
+      });
+  })();
 
   // Load workspace on mount
   useEffect(() => {
@@ -1022,6 +1045,14 @@ function TerminalView() {
     }
   };
 
+  // Whether the Tickets button shows: asked again whenever Ajustes closes,
+  // which is where osTicket gets set up.
+  useEffect(() => {
+    if (settingsOpen) return;
+    fetch('/api/tickets/status', { headers: { 'Authorization': `Bearer ${getToken()}` } })
+      .then(r => r.json()).then(d => setTicketsEnabled(!!(d && d.enabled))).catch(() => {});
+  }, [settingsOpen]);
+
   // Admin: fetch users when settings open
   useEffect(() => {
     if (settingsOpen && isAdmin) {
@@ -1029,7 +1060,7 @@ function TerminalView() {
       // Load system settings (auto-update toggle)
       fetch('/api/system-settings', { headers: { 'Authorization': `Bearer ${getToken()}` } })
         .then(r => r.json())
-        .then(d => { if (d.status === 'ok' && d.settings) { setAutoUpdateEnabled(!!d.settings.autoUpdateEnabled); setOpenaiKeySet(!!d.settings.openaiApiKeySet); } })
+        .then(d => { if (d.status === 'ok' && d.settings) { setAutoUpdateEnabled(!!d.settings.autoUpdateEnabled); setOpenaiKeySet(!!d.settings.openaiApiKeySet); setOsticketUrl(d.settings.osticketMcpUrl || ''); setOsticketKeySet(!!d.settings.osticketMcpKeySet); } })
         .catch(() => {});
     }
   }, [settingsOpen, isAdmin]);
@@ -1541,10 +1572,22 @@ function TerminalView() {
                 </IconButton>
               )}
 
+            {ticketsEnabled && (
+              <IconButton
+                color="inherit"
+                size="small"
+                onClick={() => { setTrayOpen(false); setTicketsOpen(v => !v); }}
+                sx={{ ml: 1, color: ticketsOpen ? '#8ab4f8' : 'inherit' }}
+                title="Tickets abiertos de osTicket"
+              >
+                <TicketIcon sx={{ fontSize: 18 }} />
+              </IconButton>
+            )}
+
             <IconButton
               color="inherit"
               size="small"
-              onClick={() => setTrayOpen(v => !v)}
+              onClick={() => { setTicketsOpen(false); setTrayOpen(v => !v); }}
               sx={{ ml: 1, position: 'relative', color: trayOpen ? '#ffa726' : 'inherit' }}
               title="Actividad de las sesiones Claude"
             >
@@ -1588,6 +1631,15 @@ function TerminalView() {
         minHeight: 0,
         position: 'relative'
       }}>
+         <TicketsPanel
+           open={ticketsOpen && ticketsEnabled}
+           onClose={() => setTicketsOpen(false)}
+           getToken={getToken}
+           targets={ticketTargets}
+           activeTerminalId={(panels.find(p => p.id === activePanel) || {}).terminalId}
+           onGoTo={goToTerminal}
+           isMobile={isMobile}
+         />
          <ActivityTray
            open={trayOpen}
            onClose={() => setTrayOpen(false)}
@@ -2841,6 +2893,69 @@ function TerminalView() {
                     }}
                   >Clear</Button>
                 )}
+              </Box>
+            </Box>
+          )}
+
+          {/* osTicket for the Tickets panel */}
+          {isAdmin && (
+            <Box sx={{ mb: 2, p: 1.5, border: '1px solid #333', borderRadius: 1 }}>
+              <Typography sx={{ fontSize: '13px', color: '#ccc' }}>🎫 Tickets (osTicket)</Typography>
+              <Typography sx={{ fontSize: '11px', color: '#666', mb: 1 }}>
+                An osTicket MCP server over HTTP (URL ending in /mcp and its X-API-Key). Shows the Tickets button, which lists
+                the newest open tickets and sends "Revisa el ticket #N" to a Claude conversation. A read-only key is enough.
+                {osticketKeySet ? ' A key is currently configured.' : ' No key configured yet.'}
+              </Typography>
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <TextField
+                  size="small" fullWidth placeholder="http://host/mcp"
+                  value={osticketUrl}
+                  onChange={(e) => setOsticketUrl(e.target.value)}
+                  InputProps={{ sx: { color: '#eee', fontSize: '12px' } }}
+                />
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                  <TextField
+                    type="password" size="small" fullWidth
+                    placeholder={osticketKeySet ? '•••••••••• (leave blank to keep)' : 'X-API-Key'}
+                    value={osticketKeyInput}
+                    onChange={(e) => setOsticketKeyInput(e.target.value)}
+                    InputProps={{ sx: { color: '#eee', fontSize: '12px' } }}
+                  />
+                  <Button size="small" variant="contained" color="success" disabled={osticketSaving || !osticketUrl.trim() || (!osticketKeySet && !osticketKeyInput.trim())}
+                    onClick={async () => {
+                      setOsticketSaving(true);
+                      try {
+                        const body = { osticketMcpUrl: osticketUrl.trim() };
+                        if (osticketKeyInput.trim()) body.osticketMcpKey = osticketKeyInput.trim();
+                        const r = await fetch('/api/system-settings', {
+                          method: 'POST',
+                          headers: { 'Authorization': `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+                          body: JSON.stringify(body)
+                        });
+                        const d = await r.json();
+                        if (d.status === 'ok') { setOsticketKeySet(!!d.settings?.osticketMcpKeySet); setOsticketUrl(d.settings?.osticketMcpUrl || ''); setOsticketKeyInput(''); }
+                      } catch (e) {}
+                      setOsticketSaving(false);
+                    }}
+                  >Save</Button>
+                  {osticketKeySet && (
+                    <Button size="small" variant="outlined" color="error" disabled={osticketSaving}
+                      onClick={async () => {
+                        setOsticketSaving(true);
+                        try {
+                          const r = await fetch('/api/system-settings', {
+                            method: 'POST',
+                            headers: { 'Authorization': `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ osticketMcpUrl: '', osticketMcpKey: '' })
+                          });
+                          const d = await r.json();
+                          if (d.status === 'ok') { setOsticketKeySet(false); setOsticketUrl(''); setOsticketKeyInput(''); }
+                        } catch (e) {}
+                        setOsticketSaving(false);
+                      }}
+                    >Clear</Button>
+                  )}
+                </Box>
               </Box>
             </Box>
           )}

@@ -8,7 +8,10 @@ const DEFAULTS = {
   lastAutoUpdateCheck: null,
   lastAutoUpdateTriggered: null,
   // OpenAI API key used for voice transcription (Whisper). Never returned raw to the client.
-  openaiApiKey: ''
+  openaiApiKey: '',
+  // osTicket MCP (HTTP) for the Tickets panel. The key is never returned raw.
+  osticketMcpUrl: '',
+  osticketMcpKey: ''
 };
 
 function read() {

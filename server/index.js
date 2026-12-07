@@ -355,6 +355,49 @@ app.post('/api/claude/send', authenticateToken, (req, res) => {
   }
 });
 
+// Tickets panel: osTicket's newest open tickets, and "Revisa el ticket #N"
+// typed into a Claude conversation. Admin only (the list carries customers'
+// names) and only once an osTicket MCP is set in Ajustes.
+const osticket = require('./osticket');
+const isAdminReq = (req) => { const u = database.findUserById(req.user.id); return !!(u && u.is_admin); };
+
+app.get('/api/tickets/status', authenticateToken, (req, res) => {
+  res.json({ status: 'ok', enabled: isAdminReq(req) && !!osticket.config() });
+});
+
+app.get('/api/tickets', authenticateToken, async (req, res) => {
+  if (!isAdminReq(req)) return res.status(403).json({ status: 'error', message: 'Admin only' });
+  try {
+    const data = await osticket.openTickets({ fresh: req.query.fresh === '1' });
+    if (!data.configured) return res.status(404).json({ status: 'error', message: 'osTicket no está configurado' });
+    res.json({ status: 'ok', ...data });
+  } catch (e) {
+    logger.error('tickets: ' + e.message);
+    res.status(502).json({ status: 'error', message: 'No se pudo leer osTicket: ' + e.message });
+  }
+});
+
+app.post('/api/tickets/send', authenticateToken, (req, res) => {
+  try {
+    if (!isAdminReq(req)) return res.status(403).json({ status: 'error', message: 'Admin only' });
+    const { terminalId } = req.body || {};
+    // Only the number goes in: subject and sender are written by outsiders.
+    const number = String((req.body && req.body.number) || '').replace(/^#/, '').trim();
+    if (!terminalId || !/^\d{1,12}$/.test(number)) return res.status(400).json({ status: 'error', message: 'terminalId y un número de ticket son obligatorios' });
+    const pane = claudeSessions.listClaudePanes().find(p => p.terminalId === terminalId);
+    if (!pane) return res.status(409).json({ status: 'error', message: 'Claude no está corriendo en esa conversación' });
+    // Typing into an open question or permission prompt would answer it.
+    if (claudeSessions.readPermission(pane.tmuxSession) || claudeSessions.readPicker(pane.tmuxSession)) {
+      return res.status(409).json({ status: 'error', message: 'Esa conversación espera tu respuesta a una pregunta de Claude. Contéstala primero.' });
+    }
+    const r = require('./terminal-input').injectText({ terminalId, text: `Revisa el ticket #${number}`, userId: req.user.id });
+    res.status(r.status).json(r.body);
+  } catch (e) {
+    logger.error('tickets/send error: ' + e.message);
+    res.status(500).json({ status: 'error', message: 'Internal error' });
+  }
+});
+
 // Guacd health check — test if guacd is accepting connections
 // Liveness for the updater and for anyone watching: version, uptime, and
 // whether guacd answers. Unauthenticated on purpose: it reveals nothing
@@ -403,6 +446,8 @@ app.get('/api/system-settings', authenticateToken, (req, res) => {
   const settings = { ...systemSettings.read() };
   settings.openaiApiKeySet = !!(settings.openaiApiKey || process.env.OPENAI_API_KEY);
   delete settings.openaiApiKey;
+  settings.osticketMcpKeySet = !!settings.osticketMcpKey;
+  delete settings.osticketMcpKey;
   res.json({ status: 'ok', settings });
 });
 app.post('/api/system-settings', authenticateToken, (req, res) => {
@@ -410,13 +455,16 @@ app.post('/api/system-settings', authenticateToken, (req, res) => {
     // Admin-only: only admins can change system settings
     const user = database.findUserById(req.user.id);
     if (!user || !user.is_admin) return res.status(403).json({ status: 'error', message: 'Admin only' });
-    const allowed = ['autoUpdateEnabled', 'openaiApiKey'];
+    const allowed = ['autoUpdateEnabled', 'openaiApiKey', 'osticketMcpUrl', 'osticketMcpKey'];
     const changes = {};
     for (const k of allowed) if (k in req.body) changes[k] = req.body[k];
     const merged = { ...systemSettings.write(changes) };
     // Never echo the raw OpenAI key back to the client.
     merged.openaiApiKeySet = !!(merged.openaiApiKey || process.env.OPENAI_API_KEY);
     delete merged.openaiApiKey;
+    merged.osticketMcpKeySet = !!merged.osticketMcpKey;
+    delete merged.osticketMcpKey;
+    if ('osticketMcpUrl' in changes || 'osticketMcpKey' in changes) require('./osticket').forget();
     res.json({ status: 'ok', settings: merged });
   } catch (e) {
     res.status(500).json({ status: 'error', message: e.message });
