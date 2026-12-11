@@ -13,6 +13,7 @@ const path = require('path');
 const os = require('os');
 const transcript = require('./claude-transcript');
 const logger = require('./utils/logger');
+const replySuggest = require('./reply-suggest');
 
 // Where scripts/muxterm-claude-hook.js drops one file per terminal.
 const HOOK_DIR = path.join(os.homedir(), '.muxterm', 'claude');
@@ -381,9 +382,56 @@ function resolveTranscript(terminalId) {
   return file ? { file, source: 'cwd', cwd: pane.cwd } : { file: null, source: 'none', cwd: pane.cwd };
 }
 
+/**
+ * For the suggested reply when Claude Code offers none: the last reply in
+ * the main thread, whether its turn has ended, and the person's last few
+ * messages (examples of how they answer, in this project).
+ */
+function trackEvents(w, events, live) {
+  const t = w.track || (w.track = { reply: null, ended: false, endedAt: 0, prompts: [], live: false });
+  if (live) t.live = true;
+  for (const e of events) {
+    if (!e || e.sidechain) continue;
+    if (e.kind === 'prompt') {
+      if (e.text) { t.prompts.push(String(e.text).slice(0, 400)); if (t.prompts.length > 8) t.prompts.shift(); }
+      t.reply = null; t.ended = false;
+    } else if (e.kind === 'text' && !e.narration && e.text) {
+      t.reply = { uuid: e.uuid, text: e.text }; t.ended = false;
+    } else if (e.kind === 'turn') {
+      if (e.reason === 'interrupted') { t.reply = null; t.ended = false; }
+      else if (t.reply) { t.ended = true; t.endedAt = live ? Date.now() : 0; }
+    }
+  }
+}
+
+// Claude Code writes its own suggestion a moment after the turn ends: give
+// it this long before asking OpenAI.
+const AI_SUGGEST_WAIT_MS = 3500;
+
+/** The OpenAI suggestion to show now: only while the turn it answers is idle. */
+function aiSuggestionOf(w) {
+  const t = w.track;
+  if (!t || !t.ended || !t.reply || !w.ai || w.ai.uuid !== t.reply.uuid) return '';
+  if (w.working || (w.permKey && w.permKey !== 'null') || (w.pickerKey && w.pickerKey !== 'null')) return '';
+  return w.ai.text || '';
+}
+
+function maybeAskAi(w) {
+  const t = w.track;
+  if (!t || !t.ended || !t.reply || w.suggestion || w.working) return;
+  if ((w.permKey && w.permKey !== 'null') || (w.pickerKey && w.pickerKey !== 'null')) return;
+  if (w.aiAsked === t.reply.uuid || Date.now() - t.endedAt < AI_SUGGEST_WAIT_MS) return;
+  if (!replySuggest.enabled()) return;
+  const uuid = t.reply.uuid;
+  w.aiAsked = uuid;
+  replySuggest.suggest(uuid, t.reply.text, t.prompts).then(text => {
+    if (text) w.ai = { uuid, text };
+  });
+}
+
 /** What a joining listener needs besides events; otherwise sent on change. */
 function stateOf(w) {
-  return { suggestion: w.suggestion || '', permission: w.permKey ? JSON.parse(w.permKey) : null, picker: w.pickerKey ? JSON.parse(w.pickerKey) : null, status: w.statusKey ? JSON.parse(w.statusKey) : null, working: !!w.working, activity: w.activity || '' };
+  return { aiSuggestion: aiSuggestionOf(w), suggestion: w.suggestion || '', permission: w.permKey ? JSON.parse(w.permKey) : null, picker: w.pickerKey ? JSON.parse(w.pickerKey) : null, status: w.statusKey ? JSON.parse(w.statusKey) : null, working: !!w.working, activity: w.activity || '' };
 }
 
 /**
@@ -397,6 +445,7 @@ function sendBacklog(w, fns, extra = {}) {
   for (const fn of fns) { w.ready.delete(fn); w.queued.set(fn, []); }
   transcript.readBefore(file, end).then(tail => {
     if (w.file !== file) return;   // switched again; a newer backlog is on its way
+    if (!w.track || !w.track.live) { w.track = null; trackEvents(w, tail.events, false); }
     for (const fn of fns) {
       if (!w.listeners.has(fn) || w.ready.has(fn)) continue;
       fn({ terminalId: w.terminalId, events: tail.events, file, backlog: true, start: tail.start, more: tail.more, ...stateOf(w), ...extra });
@@ -411,6 +460,7 @@ function sendBacklog(w, fns, extra = {}) {
 /** Follow another transcript file (a /clear, a resumed session). */
 function switchFile(w, file, source) {
   w.file = file;
+  w.track = null; w.ai = null; w.aiAsked = null;
   try { w.offset = fs.statSync(file).size; } catch (e) { w.offset = 0; }
   sendBacklog(w, [...w.listeners], source ? { source } : {});
 }
@@ -458,6 +508,8 @@ function watch(terminalId, onEvents) {
   const status0 = pane0 ? readStatusLine(pane0.tmuxSession) : null;
   const picker0 = pane0 ? readPicker(pane0.tmuxSession) : null;
   w = { terminalId, file, offset: size, listeners: new Set([onEvents]), ready: new Set(), queued: new Map(), timer: null, suggestion: pane0 ? readSuggestion(pane0.tmuxSession) : '', permKey: JSON.stringify(perm0), pickerKey: JSON.stringify(picker0), statusKey: JSON.stringify(status0), ...(pane0 ? (({ working, text }) => ({ working, activity: text }))(readActivity(pane0.tmuxSession)) : { working: false, activity: '' }) };
+  // What listeners were last told, so a tick sends only what changed.
+  Object.assign(w, { sentSuggestion: w.suggestion, sentPermKey: w.permKey, sentPickerKey: w.pickerKey, sentWorking: w.working, sentAi: '' });
   watchers.set(terminalId, w);
   sendBacklog(w, [onEvents], { source });
 
@@ -493,9 +545,12 @@ function watch(terminalId, onEvents) {
         const status = pane ? readStatusLine(pane.tmuxSession) : null;
         const statusKey = JSON.stringify(status);
         const { working, text: activity } = pane ? readActivity(pane.tmuxSession) : { working: false, text: '' };
-        if (suggestion !== w.suggestion || permKey !== w.permKey || pickerKey !== w.pickerKey || statusKey !== w.statusKey || working !== w.working || activity !== w.activity) {
-          w.suggestion = suggestion; w.permKey = permKey; w.pickerKey = pickerKey; w.statusKey = statusKey; w.working = working; w.activity = activity;
-          for (const fn of w.listeners) fn({ terminalId, events: [], suggestion, permission, picker, status, working, activity });
+        w.suggestion = suggestion; w.permKey = permKey; w.pickerKey = pickerKey; w.working = working;
+        maybeAskAi(w);
+        const aiSuggestion = aiSuggestionOf(w);
+        if (suggestion !== w.sentSuggestion || permKey !== w.sentPermKey || pickerKey !== w.sentPickerKey || statusKey !== w.statusKey || working !== w.sentWorking || activity !== w.activity || aiSuggestion !== w.sentAi) {
+          w.sentSuggestion = suggestion; w.sentPermKey = permKey; w.sentPickerKey = pickerKey; w.statusKey = statusKey; w.sentWorking = working; w.activity = activity; w.sentAi = aiSuggestion;
+          for (const fn of w.listeners) fn({ terminalId, events: [], suggestion, permission, picker, status, working, activity, aiSuggestion });
         }
       }
       const st = fs.statSync(w.file);
@@ -512,6 +567,7 @@ function watch(terminalId, onEvents) {
         if (line.trim()) events.push(...transcript.parseLine(line));
       }
       if (events.length) {
+        trackEvents(w, events, true);
         for (const fn of w.listeners) {
           if (w.ready.has(fn)) fn({ terminalId, events, file: w.file });
           else if (w.queued.has(fn)) w.queued.get(fn).push(...events);

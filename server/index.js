@@ -488,7 +488,7 @@ app.post('/api/system-settings', authenticateToken, (req, res) => {
     // Admin-only: only admins can change system settings
     const user = database.findUserById(req.user.id);
     if (!user || !user.is_admin) return res.status(403).json({ status: 'error', message: 'Admin only' });
-    const allowed = ['autoUpdateEnabled', 'openaiApiKey', 'osticketMcpUrl', 'osticketMcpKey'];
+    const allowed = ['autoUpdateEnabled', 'openaiApiKey', 'replySuggestions', 'osticketMcpUrl', 'osticketMcpKey'];
     const changes = {};
     for (const k of allowed) if (k in req.body) changes[k] = req.body[k];
     const merged = { ...systemSettings.write(changes) };

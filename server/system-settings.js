@@ -9,6 +9,8 @@ const DEFAULTS = {
   lastAutoUpdateTriggered: null,
   // OpenAI API key used for voice transcription (Whisper). Never returned raw to the client.
   openaiApiKey: '',
+  // When Claude Code offers no suggested reply, ask OpenAI for one (same key).
+  replySuggestions: true,
   // osTicket MCP (HTTP) for the Tickets panel. The key is never returned raw.
   osticketMcpUrl: '',
   osticketMcpKey: ''

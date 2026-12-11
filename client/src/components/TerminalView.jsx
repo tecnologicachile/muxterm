@@ -180,6 +180,7 @@ function TerminalView() {
   const [openaiKeySet, setOpenaiKeySet] = useState(false);
   const [openaiKeyInput, setOpenaiKeyInput] = useState('');
   const [openaiKeySaving, setOpenaiKeySaving] = useState(false);
+  const [replySuggestions, setReplySuggestions] = useState(true);
   const [osticketUrl, setOsticketUrl] = useState('');
   const [osticketKeySet, setOsticketKeySet] = useState(false);
   const [osticketKeyInput, setOsticketKeyInput] = useState('');
@@ -1063,7 +1064,7 @@ function TerminalView() {
       // Load system settings (auto-update toggle)
       fetch('/api/system-settings', { headers: { 'Authorization': `Bearer ${getToken()}` } })
         .then(r => r.json())
-        .then(d => { if (d.status === 'ok' && d.settings) { setAutoUpdateEnabled(!!d.settings.autoUpdateEnabled); setOpenaiKeySet(!!d.settings.openaiApiKeySet); setOsticketUrl(d.settings.osticketMcpUrl || ''); setOsticketKeySet(!!d.settings.osticketMcpKeySet); } })
+        .then(d => { if (d.status === 'ok' && d.settings) { setAutoUpdateEnabled(!!d.settings.autoUpdateEnabled); setOpenaiKeySet(!!d.settings.openaiApiKeySet); setReplySuggestions(d.settings.replySuggestions !== false); setOsticketUrl(d.settings.osticketMcpUrl || ''); setOsticketKeySet(!!d.settings.osticketMcpKeySet); } })
         .catch(() => {});
     }
   }, [settingsOpen, isAdmin]);
@@ -2904,6 +2905,28 @@ function TerminalView() {
                     }}
                   >Clear</Button>
                 )}
+              </Box>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, mt: 1.5 }}>
+                <Box>
+                  <Typography sx={{ fontSize: '12px', color: '#ccc' }}>Sugerir respuestas</Typography>
+                  <Typography sx={{ fontSize: '11px', color: '#666' }}>
+                    Cuando Claude Code no sugiere nada, OpenAI propone una respuesta a partir de lo que escribió Claude y de tus mensajes recientes en esa conversación. Nunca se envía sola.
+                  </Typography>
+                </Box>
+                <Button size="small" variant={replySuggestions ? 'contained' : 'outlined'}
+                  color={replySuggestions ? 'success' : 'inherit'} disabled={!openaiKeySet}
+                  onClick={async () => {
+                    const next = !replySuggestions;
+                    setReplySuggestions(next);
+                    try {
+                      await fetch('/api/system-settings', {
+                        method: 'POST',
+                        headers: { 'Authorization': `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ replySuggestions: next })
+                      });
+                    } catch (e) {}
+                  }}
+                >{replySuggestions && openaiKeySet ? 'ON' : 'OFF'}</Button>
               </Box>
             </Box>
           )}

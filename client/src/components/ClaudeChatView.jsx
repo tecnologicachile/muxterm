@@ -596,7 +596,7 @@ function ToolCard({ ev }) {
  * Its own component on purpose: the draft lives here, so typing re-renders this
  * box alone instead of the whole conversation on every keystroke.
  */
-function Composer({ terminalId, waiting, onSent, isActive, recording, onVoiceToggle, suggestion, working, activity, onInterrupt }) {
+function Composer({ terminalId, waiting, onSent, isActive, recording, onVoiceToggle, suggestion, suggestionFromAi, working, activity, onInterrupt }) {
   const [draft, setDraft] = useState('');
   const useSuggestion = () => {
     if (!suggestion) return;
@@ -671,12 +671,12 @@ function Composer({ terminalId, waiting, onSent, isActive, recording, onVoiceTog
       {uploading > 0 && <Box sx={{ color: '#9f9', fontSize: '11px', mb: 0.5 }}>{uploading > 1 ? `Subiendo ${uploading} archivos…` : 'Subiendo archivo…'}</Box>}
       {sendError && <Box sx={{ color: '#ff8080', fontSize: '11px', mb: 0.5 }}>{sendError}</Box>}
       {suggestion && !draft && !waiting && (
-        // The same suggestion Claude Code shows dimmed in the terminal. Tab or
-        // a click puts it in the box to edit; the button at the end sends it
-        // as it is, in one step.
+        // The same suggestion Claude Code shows dimmed in the terminal (or,
+        // when it shows none, OpenAI's). Tab or a click puts it in the box to
+        // edit; the button at the end sends it as it is, in one step.
         <Box
           onClick={useSuggestion}
-          title="Sugerencia de Claude Code · Tab para editarla"
+          title={suggestionFromAi ? 'Sugerencia de OpenAI (Claude Code no sugirió nada) · Tab para editarla' : 'Sugerencia de Claude Code · Tab para editarla'}
           sx={{
             mb: 0.75, px: 1, py: 0.5, borderRadius: 1, cursor: 'pointer', fontSize: '12px',
             color: '#9a9a9a', backgroundColor: 'rgba(255,255,255,0.04)', border: '1px dashed #3a3a3a',
@@ -685,6 +685,7 @@ function Composer({ terminalId, waiting, onSent, isActive, recording, onVoiceTog
           }}
         >
           <Box component="span" sx={{ fontSize: '9px', color: '#666', border: '1px solid #444', borderRadius: '3px', px: '4px', flexShrink: 0 }}>Tab</Box>
+          {suggestionFromAi && <Box component="span" sx={{ fontSize: '9px', color: '#8ab4f8', border: '1px solid #3d5a80', borderRadius: '3px', px: '4px', flexShrink: 0 }}>OpenAI</Box>}
           <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{suggestion}</Box>
           <Box
             component="button"
@@ -1042,7 +1043,7 @@ const SHORT = '@media (orientation: landscape) and (max-height: 520px)';
 
 export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
   speaking, paused, onPlay, onPause, onStop, onSeek, autoSpeak, onToggleAuto, link, speechError, onExit, pick,
-  suggestion, onSendSuggestion, sendingSuggestion, rate, onCycleRate, replies, tickets }) {
+  suggestion, suggestionFromAi, onSendSuggestion, sendingSuggestion, rate, onCycleRate, replies, tickets }) {
   const [picking, setPicking] = useState(false);
   const [reading, setReading] = useState(false);
   const [ticketing, setTicketing] = useState(false);
@@ -1134,7 +1135,7 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
     <Box sx={{ display: side ? 'none' : 'flex', flexDirection: 'column', gap: 1, flexShrink: 0, p: 1.25, borderRadius: '18px',
       backgroundColor: '#0d0d0d', border: '2px dashed #3a3a3a', [SHORT]: { display: side ? 'flex' : 'none', p: 1, gap: 0.75 } }}>
       <Box sx={{ minWidth: 0 }}>
-        <Box sx={{ color: '#888', fontSize: '14px', fontWeight: 700 }}>Claude sugiere</Box>
+        <Box sx={{ color: suggestionFromAi ? '#8ab4f8' : '#888', fontSize: '14px', fontWeight: 700 }}>{suggestionFromAi ? 'Sugerencia de OpenAI' : 'Claude sugiere'}</Box>
         <Box sx={{ color: '#ddd', fontSize: '19px', lineHeight: 1.25, overflow: 'hidden', display: '-webkit-box',
           WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', wordBreak: 'break-word', [SHORT]: { fontSize: '17px', WebkitLineClamp: 1 } }}>
           «{suggestion}»
@@ -1343,7 +1344,13 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
   // pause and resume go to that, not to the audio element.
   const fallbackRef = useRef(false);
   const [speechError, setSpeechError] = useState('');
-  const [suggestion, setSuggestion] = useState('');
+  const [claudeSuggestion, setSuggestion] = useState('');
+  // When Claude Code suggests nothing, the server may have asked OpenAI for
+  // a reply (from Claude's last message and your recent ones here). Claude
+  // Code's own always wins.
+  const [aiSuggestion, setAiSuggestion] = useState('');
+  const suggestion = claudeSuggestion || aiSuggestion;
+  const suggestionFromAi = !claudeSuggestion && !!aiSuggestion;
   // Counts the replies that arrive live (not a history): the suggestion is
   // read out once after one, never for one already on screen on opening.
   const [replyTick, setReplyTick] = useState(0);
@@ -1780,6 +1787,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       // Before the history below moves fileRef on to a new transcript.
       const sameFile = !!(payload.file && fileRef.current === payload.file);
       if (typeof payload.suggestion === 'string') setSuggestion(payload.suggestion);
+      if ('aiSuggestion' in payload) setAiSuggestion(payload.aiSuggestion || '');
       if ('permission' in payload) setPermission(payload.permission || null);
       if ('picker' in payload) setPicker(payload.picker || null);
       if ('status' in payload) setStatusLine(payload.status || null);
@@ -2301,8 +2309,8 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     if (!isActive || working || waiting) return;
     sugOwedRef.current = false;
     const t = toSpeech(suggestion);
-    if (t) enqueueSpeech(`Claude sugiere: ${t}`);
-  }, [suggestion, replyTick, voiceMode, isActive, working, waiting, enqueueSpeech]);
+    if (t) enqueueSpeech(`${suggestionFromAi ? 'Sugerencia' : 'Claude sugiere'}: ${t}`);
+  }, [suggestion, suggestionFromAi, replyTick, voiceMode, isActive, working, waiting, enqueueSpeech]);
 
   // Gone from the screen (Claude took it, or you typed): the card may come
   // back for the next one, even with the same words.
@@ -2838,6 +2846,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
           onExit={() => setVoice(false)}
           pick={voicePick}
           suggestion={suggestion && suggestion !== sugSent ? suggestion : ''}
+          suggestionFromAi={suggestionFromAi}
           onSendSuggestion={sendSuggestion}
           sendingSuggestion={sugSending}
           rate={rate}
@@ -2851,6 +2860,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
         terminalId={terminalId}
         waiting={waiting}
         suggestion={suggestion}
+        suggestionFromAi={suggestionFromAi}
         working={working}
         activity={activity}
         onInterrupt={interrupt}
