@@ -41,6 +41,9 @@ function clean(s) {
   let t = String(s || '').replace(/\s+/g, ' ').trim();
   t = t.replace(/^["'«“]+|["'»”]+$/g, '').trim();
   if (!t || t === '-' || /^-+$/.test(t)) return '';
+  // A bare thanks after a report is not worth a card (in modo voz it would
+  // be read out after every reply) nor a turn of Claude's.
+  if (/^(ok(ay)?|vale|perfecto|genial|excelente|listo|bien|muy bien|entendido|de acuerdo|gracias|buen[oa]?)([\s,.!¡]+(gracias|muchas gracias|entonces))?[\s.!]*$/i.test(t)) return '';
   return t.length > 200 ? t.slice(0, 197).trimEnd() + '…' : t;
 }
 
