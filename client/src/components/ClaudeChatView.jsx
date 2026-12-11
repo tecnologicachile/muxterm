@@ -598,8 +598,12 @@ function ToolCard({ ev }) {
  */
 export function Composer({ terminalId, waiting, onSent, isActive, recording, onVoiceToggle, suggestion, suggestionFromAi, working, activity, onInterrupt }) {
   const [draft, setDraft] = useState('');
+  // A suggestion put away with × stays away until another one comes.
+  const [sugHidden, setSugHidden] = useState('');
+  useEffect(() => { if (!suggestion) setSugHidden(''); }, [suggestion]);
+  const sugShown = suggestion && suggestion !== sugHidden ? suggestion : '';
   const useSuggestion = () => {
-    if (!suggestion) return;
+    if (!sugShown) return;
     setDraft(suggestion);
     setTimeout(() => { try { inputRef.current?.focus(); } catch (e) {} }, 0);
   };
@@ -670,7 +674,7 @@ export function Composer({ terminalId, waiting, onSent, isActive, recording, onV
     >
       {uploading > 0 && <Box sx={{ color: '#9f9', fontSize: '11px', mb: 0.5 }}>{uploading > 1 ? `Subiendo ${uploading} archivos…` : 'Subiendo archivo…'}</Box>}
       {sendError && <Box sx={{ color: '#ff8080', fontSize: '11px', mb: 0.5 }}>{sendError}</Box>}
-      {suggestion && !draft && !waiting && (
+      {sugShown && !draft && !waiting && (
         // The same suggestion Claude Code shows dimmed in the terminal (or,
         // when it shows none, OpenAI's). Tab or a click puts it in the box to
         // edit; the button at the end sends it as it is, in one step.
@@ -698,6 +702,17 @@ export function Composer({ terminalId, waiting, onSent, isActive, recording, onV
               '&:hover': { backgroundColor: 'rgba(0,170,85,0.25)', color: '#9f9' }, '&:disabled': { opacity: 0.5, cursor: 'default' }
             }}
           >Enviar ▶</Box>
+          <Box
+            component="button"
+            onClick={(e) => { e.stopPropagation(); setSugHidden(suggestion); }}
+            title="Descartar la sugerencia"
+            aria-label="Descartar la sugerencia"
+            sx={{
+              flexShrink: 0, fontSize: '13px', lineHeight: 1, px: '6px', py: '3px', borderRadius: '3px', cursor: 'pointer',
+              color: '#888', backgroundColor: 'transparent', border: '1px solid #3a3a3a', fontFamily: 'inherit',
+              '&:hover': { color: '#ddd', borderColor: '#666' }
+            }}
+          >×</Box>
         </Box>
       )}
       {working && (
@@ -736,7 +751,7 @@ export function Composer({ terminalId, waiting, onSent, isActive, recording, onV
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
             // Esc stops Claude mid-answer, as it does in the terminal.
             if (e.key === 'Escape' && working) { e.preventDefault(); onInterrupt(); }
-            if (e.key === 'Tab' && !e.shiftKey && suggestion && !draft) { e.preventDefault(); useSuggestion(); }
+            if (e.key === 'Tab' && !e.shiftKey && sugShown && !draft) { e.preventDefault(); useSuggestion(); }
           }}
           InputProps={{ sx: { color: '#ddd', fontSize: '13px', backgroundColor: '#0d0d0d' } }}
         />
@@ -1043,7 +1058,7 @@ const SHORT = '@media (orientation: landscape) and (max-height: 520px)';
 
 export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, working, activity, onInterrupt,
   speaking, paused, onPlay, onPause, onStop, onSeek, autoSpeak, onToggleAuto, link, speechError, onExit, pick,
-  suggestion, suggestionFromAi, onSendSuggestion, sendingSuggestion, rate, onCycleRate, replies, tickets }) {
+  suggestion, suggestionFromAi, onSendSuggestion, onDismissSuggestion, sendingSuggestion, rate, onCycleRate, replies, tickets }) {
   const [picking, setPicking] = useState(false);
   const [reading, setReading] = useState(false);
   const [ticketing, setTicketing] = useState(false);
@@ -1141,10 +1156,16 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
           «{suggestion}»
         </Box>
       </Box>
-      <Box sx={{ display: 'flex', height: 54, flexShrink: 0, [SHORT]: { height: 46 } }}>
+      <Box sx={{ display: 'flex', gap: 1, height: 54, flexShrink: 0, [SHORT]: { height: 46 } }}>
+        {onDismissSuggestion && (
+          <BigButton onClick={() => onDismissSuggestion(suggestion)} disabled={!!sendingSuggestion || !sugArmed} color="#bbb"
+            bg="rgba(255,255,255,0.04)" border="#444" title="Descartar la sugerencia" sx={{ fontSize: '19px', flex: '0 0 38%' }}>
+            Descartar
+          </BigButton>
+        )}
         <BigButton onClick={() => onSendSuggestion(suggestion)} disabled={!!sendingSuggestion || !sugArmed} color="#00e676"
           bg="rgba(0,230,118,0.12)" border="#00aa55" title="Enviar la sugerencia tal cual" sx={{ fontSize: '20px', gap: 1 }}>
-          <SendIcon sx={{ fontSize: 28 }} /> {sendingSuggestion ? 'Enviando…' : 'Enviar sugerencia'}
+          <SendIcon sx={{ fontSize: 28 }} /> {sendingSuggestion ? 'Enviando…' : 'Enviar'}
         </BigButton>
       </Box>
     </Box>
@@ -1357,6 +1378,8 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
   const sugOwedRef = useRef(false);
   const [sugSending, setSugSending] = useState(false);
   const [sugSent, setSugSent] = useState('');
+  // Put away from the voice card: hidden until another suggestion comes.
+  const [sugDismissed, setSugDismissed] = useState('');
   // A tool permission prompt read off the terminal screen, answered from here
   // by sending its number to the pane.
   const [permission, setPermission] = useState(null);
@@ -2314,7 +2337,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
 
   // Gone from the screen (Claude took it, or you typed): the card may come
   // back for the next one, even with the same words.
-  useEffect(() => { if (!suggestion || working) setSugSent(''); }, [suggestion, working]);
+  useEffect(() => { if (!suggestion || working) { setSugSent(''); setSugDismissed(''); } }, [suggestion, working]);
 
   const sendSuggestion = async (text) => {
     if (!text || sugSending || !terminalId) return;
@@ -2845,7 +2868,8 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
           speechError={speechError}
           onExit={() => setVoice(false)}
           pick={voicePick}
-          suggestion={suggestion && suggestion !== sugSent ? suggestion : ''}
+          suggestion={suggestion && suggestion !== sugSent && suggestion !== sugDismissed ? suggestion : ''}
+          onDismissSuggestion={setSugDismissed}
           suggestionFromAi={suggestionFromAi}
           onSendSuggestion={sendSuggestion}
           sendingSuggestion={sugSending}
