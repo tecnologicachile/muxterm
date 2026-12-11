@@ -180,7 +180,7 @@ function TerminalView() {
   const [openaiKeySet, setOpenaiKeySet] = useState(false);
   const [openaiKeyInput, setOpenaiKeyInput] = useState('');
   const [openaiKeySaving, setOpenaiKeySaving] = useState(false);
-  const [replySuggestions, setReplySuggestions] = useState(true);
+  const [replySuggestions, setReplySuggestions] = useState(false);
   const [osticketUrl, setOsticketUrl] = useState('');
   const [osticketKeySet, setOsticketKeySet] = useState(false);
   const [osticketKeyInput, setOsticketKeyInput] = useState('');
@@ -1064,7 +1064,7 @@ function TerminalView() {
       // Load system settings (auto-update toggle)
       fetch('/api/system-settings', { headers: { 'Authorization': `Bearer ${getToken()}` } })
         .then(r => r.json())
-        .then(d => { if (d.status === 'ok' && d.settings) { setAutoUpdateEnabled(!!d.settings.autoUpdateEnabled); setOpenaiKeySet(!!d.settings.openaiApiKeySet); setReplySuggestions(d.settings.replySuggestions !== false); setOsticketUrl(d.settings.osticketMcpUrl || ''); setOsticketKeySet(!!d.settings.osticketMcpKeySet); } })
+        .then(d => { if (d.status === 'ok' && d.settings) { setAutoUpdateEnabled(!!d.settings.autoUpdateEnabled); setOpenaiKeySet(!!d.settings.openaiApiKeySet); setReplySuggestions(d.settings.replySuggestions === true); setOsticketUrl(d.settings.osticketMcpUrl || ''); setOsticketKeySet(!!d.settings.osticketMcpKeySet); } })
         .catch(() => {});
     }
   }, [settingsOpen, isAdmin]);

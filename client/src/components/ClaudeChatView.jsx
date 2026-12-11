@@ -596,7 +596,7 @@ function ToolCard({ ev }) {
  * Its own component on purpose: the draft lives here, so typing re-renders this
  * box alone instead of the whole conversation on every keystroke.
  */
-function Composer({ terminalId, waiting, onSent, isActive, recording, onVoiceToggle, suggestion, suggestionFromAi, working, activity, onInterrupt }) {
+export function Composer({ terminalId, waiting, onSent, isActive, recording, onVoiceToggle, suggestion, suggestionFromAi, working, activity, onInterrupt }) {
   const [draft, setDraft] = useState('');
   const useSuggestion = () => {
     if (!suggestion) return;
