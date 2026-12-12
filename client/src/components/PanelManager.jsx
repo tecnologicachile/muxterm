@@ -213,6 +213,19 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       if (!panel.chatView && onPanelChatView) onPanelChatView(panel.id, true);
       return;
     }
+    // Modo voz is one switch for the whole device, and it stays on until
+    // you press Salir. On a PC, leaving it through the terminal button left
+    // it on, so the next "Modo conversación" on any panel opened modo voz.
+    // There the button always opens the plain conversation; VOZ is the way
+    // into modo voz. The phone keeps the switch, which its voice nav needs.
+    if (!panel.chatView && !PHONE) {
+      try {
+        if (localStorage.getItem('muxterm-voicemode') === '1') {
+          localStorage.setItem('muxterm-voicemode', '0');
+          window.dispatchEvent(new CustomEvent('muxterm-voicemode', { detail: false }));
+        }
+      } catch (e) {}
+    }
     if (onPanelChatView) onPanelChatView(panel.id, !panel.chatView);
   };
 
