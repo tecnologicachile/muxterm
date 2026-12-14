@@ -299,7 +299,9 @@ public class HandsFreeService extends Service {
                 int kind;
                 try {
                     String text = Api.transcribe(base, token, file);
-                    Pending.setText(HandsFreeService.this, id, text);
+                    // Not marked ready for review yet: the page would offer
+                    // it while it is being sent. If the service dies here,
+                    // the audio is still there and the retry starts over.
                     try {
                         Api.send(base, token, terminal, text);
                         Pending.remove(HandsFreeService.this, id);
@@ -309,6 +311,7 @@ public class HandsFreeService extends Service {
                     } catch (Exception e) {
                         // Not sent again on its own: the first try may have
                         // landed. The page shows it for review.
+                        Pending.setText(HandsFreeService.this, id, text);
                         result = "pendiente: no se pudo enviar (" + e.getMessage() + "). El texto quedó guardado: abre muxterm para revisarlo y enviarlo.";
                         notice = "No se pudo enviar: abre muxterm para revisarlo";
                         kind = KEPT_TEXT;
@@ -319,6 +322,10 @@ public class HandsFreeService extends Service {
                     result = "Falló: " + e.getMessage();
                     notice = result;
                     kind = FAILED;
+                } catch (Api.Retryable e) {
+                    result = "pendiente: no se pudo transcribir ahora (" + e.getMessage() + "). La grabación quedó guardada en el teléfono y se reintenta sola.";
+                    notice = "No se pudo transcribir: grabación guardada";
+                    kind = KEPT_AUDIO;
                 } catch (Exception e) {
                     result = "pendiente: sin conexión. La grabación quedó guardada en el teléfono y se transcribe cuando vuelva la conexión.";
                     notice = "Sin conexión: grabación guardada";

@@ -45,7 +45,7 @@ final class Api {
 
         JSONObject j = json(c);
         String text = j.optString("text", "").trim();
-        if (text.isEmpty()) throw new IOException("Whisper no devolvió texto");
+        if (text.isEmpty()) throw new ServerError("Whisper no devolvió texto");
         return text;
     }
 
@@ -94,16 +94,21 @@ final class Api {
         JSONObject j;
         try { j = new JSONObject(sb.length() == 0 ? "{}" : sb.toString()); }
         catch (Exception e) { j = new JSONObject(); }
+        if (code < 400) return j;
         String msg = j.optString("message", "HTTP " + code);
-        // 502/503/504: muxterm or Whisper out of reach, worth trying again
-        // later, like a dropped connection. Anything else is an answer.
-        if (code == 502 || code == 503 || code == 504) throw new IOException(msg);
-        if (code >= 400) throw new ServerError(msg);
-        return j;
+        // A clear no (no audio, too big, silence, no OpenAI key) settles it.
+        // Anything else (5xx, an expired session) may pass: try again later.
+        if (code == 400 || code == 413 || code == 422) throw new ServerError(msg);
+        throw new Retryable(msg);
     }
 
-    /** The server answered and said no (silence, no key, unknown terminal). */
+    /** The server answered and said no: retrying gets the same answer. */
     static final class ServerError extends IOException {
         ServerError(String m) { super(m); }
+    }
+
+    /** The server answered, but with something that may pass. */
+    static final class Retryable extends IOException {
+        Retryable(String m) { super(m); }
     }
 }

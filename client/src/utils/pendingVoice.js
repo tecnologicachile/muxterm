@@ -94,11 +94,17 @@ export function blobOf(item) {
 }
 
 /**
- * Whether a failure means "could not reach the server" (keep the recording
- * and retry) rather than an answer from it (silence, missing key: retrying
- * would get the same answer).
+ * Whether the server's answer settles it: no audio, too big, silence, no
+ * OpenAI key. Retrying would get the same answer, so the recording goes.
  */
-export function isTransportFailure(err, status) {
-  if (err) return err.name !== 'AbortError' || err.timeout === true;
-  return status === 0 || status === 502 || status === 503 || status === 504;
+export const isDefinitive = (status) => status === 400 || status === 413 || status === 422;
+
+/**
+ * Whether a transcription attempt is worth keeping the recording for:
+ * the server could not be reached (error, timeout) or answered with
+ * something that may pass (5xx, an expired session). A user's Cancel is not.
+ */
+export function shouldKeep(res) {
+  if (res.error) return res.error.name !== 'AbortError';
+  return !res.ok && !isDefinitive(res.status);
 }

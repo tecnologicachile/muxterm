@@ -24,7 +24,7 @@ import ClaudeChatView from './ClaudeChatView';
 import { useSocket } from '../utils/SocketContext';
 import logger from '../utils/logger';
 import { cue } from '../utils/speech';
-import { savePending, listPending, updatePending, claimPending, releasePending, removePending, blobOf, isTransportFailure } from '../utils/pendingVoice';
+import { savePending, listPending, updatePending, claimPending, releasePending, removePending, blobOf, shouldKeep } from '../utils/pendingVoice';
 
 // "9 min", "2 h", "35 s": how long something has been going on.
 const PHONE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
@@ -201,8 +201,9 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
         let text = mine.text;
         if (!text) {
           let res;
-          try { res = await transcribe(blobOf(mine)); } catch (e) { await releasePending(it.id); return; }
-          if (isTransportFailure(null, res.status) || res.status === 401 || res.status === 403) { await releasePending(it.id); return; }
+          try { res = await transcribe(blobOf(mine)); } catch (e) { res = { error: e }; }
+          // Still out of reach, or an answer that may pass: try again later.
+          if (shouldKeep(res)) { await releasePending(it.id); return; }
           if (!res.ok || !res.text) {
             await removePending(it.id);
             setVoiceToast({ text: 'Una grabación guardada no se pudo transcribir: ' + (res.message || 'sin texto'), tone: 'error' });
@@ -222,6 +223,13 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
   };
   flushRef.current = flushPending;
   useEffect(() => { dialogOpenRef.current = voiceDialog.open; }, [voiceDialog.open]);
+  // While it is on screen here, no other window should show it too.
+  useEffect(() => {
+    if (!voiceDialog.open || !voiceDialog.pendingId) return;
+    const id = voiceDialog.pendingId;
+    const t = setInterval(() => updatePending(id, { claimedAt: Date.now() }), 60000);
+    return () => clearInterval(t);
+  }, [voiceDialog.open, voiceDialog.pendingId]);
 
   // Inside the companion app the service records; it pushes its state here
   // once a second so the mic buttons show "recording" like they do in a browser.
@@ -486,7 +494,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       setVoiceToast({ text: 'Transcribiendo…', tone: 'busy' });
       let res;
       try { res = await transcribe(blob); } catch (e) { res = { error: e }; }
-      if (pendingId && (res.error || isTransportFailure(null, res.status))) { keptForLater(pendingId, res.message); return; }
+      if (pendingId && shouldKeep(res)) { keptForLater(pendingId, res.message); return; }
       if (res.error || !res.ok || !res.text) {
         removePending(pendingId);
         cue('fail');
@@ -524,7 +532,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
     try { res = await transcribe(blob, ctl.signal); } catch (e) { res = { error: e }; }
     if (reviewReqRef.current !== ctl) return;   // cancelled: nothing to say
     reviewReqRef.current = null;
-    if (pendingId && (res.error || isTransportFailure(null, res.status))) {
+    if (pendingId && shouldKeep(res)) {
       releasePending(pendingId);
       setVoiceDialog({ open: true, terminalId, text: '', loading: false,
         error: (res.message ? res.message + ' ' : 'Sin conexión. ') + 'La grabación quedó guardada en este dispositivo: se transcribe y se te muestra aquí cuando vuelva la conexión.' });
