@@ -24,6 +24,7 @@ import ClaudeChatView from './ClaudeChatView';
 import { useSocket } from '../utils/SocketContext';
 import logger from '../utils/logger';
 import { cue } from '../utils/speech';
+import { savePending, listPending, updatePending, claimPending, releasePending, removePending, blobOf, isTransportFailure } from '../utils/pendingVoice';
 
 // "9 min", "2 h", "35 s": how long something has been going on.
 const PHONE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
@@ -135,14 +136,123 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
   // the dialog alone left it running, and its answer opened the dialog again
   // seconds later.
   const reviewReqRef = useRef(null);
-  const closeVoiceDialog = () => {
-    if (reviewReqRef.current) { try { reviewReqRef.current.abort(); } catch (e) {} reviewReqRef.current = null; }
+  // discard: the dictation shown is dropped for good (Cancelar / Descartar).
+  // A recovered one closed with Escape or a tap outside only waits a while.
+  const closeVoiceDialog = (discard = true) => {
+    if (reviewReqRef.current) {
+      try { reviewReqRef.current.abort(); } catch (e) {}
+      removePending(reviewReqRef.current.pendingId);
+      reviewReqRef.current = null;
+    }
+    if (discard) {
+      removePending(voiceDialog.pendingId);
+      if (voiceDialog.nativeId) { try { window.muxtermNative.resolvePending(voiceDialog.nativeId); } catch (e) {} }
+    } else {
+      // This window leaves it alone for a while; a reload or another
+      // window may show it again.
+      const key = voiceDialog.nativeId ? 'n' + voiceDialog.nativeId : voiceDialog.pendingId;
+      if (key) snoozeRef.current.set(key, Date.now() + SNOOZE_MS);
+      releasePending(voiceDialog.pendingId);
+    }
     setVoiceDialog({ open: false, terminalId: null, text: '', loading: false, error: '' });
   };
+
+  // ---- dictations kept on the device while the server was out of reach ----
+  // Saved before every upload and removed once through (utils/pendingVoice).
+  // When the server answers again they are transcribed and shown here for
+  // review, one at a time; nothing recovered is sent without a look.
+  const SNOOZE_MS = 3 * 60 * 1000;
+  const snoozeRef = useRef(new Map());
+  const flushingRef = useRef(false);
+  const dialogOpenRef = useRef(false);
+  const ownsRef = useRef(false);
+  const flushRef = useRef(null);
+  const lastNativeFlushRef = useRef(0);
+  const snoozed = (key) => (snoozeRef.current.get(key) || 0) > Date.now();
+  const openRecovered = ({ terminalId, text, createdAt, pendingId = null, nativeId = null, brief = false }) => {
+    const when = new Date(createdAt || Date.now());
+    const sameDay = when.toDateString() === new Date().toDateString();
+    const at = when.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hour12: false }) +
+      (sameDay ? '' : ' del ' + when.toLocaleDateString('es-CL', { day: 'numeric', month: 'short' }));
+    dialogOpenRef.current = true;
+    setVoiceDialog({
+      open: true, terminalId, text, loading: false, error: '', brief, pendingId, nativeId, recovered: true,
+      note: `Grabado sin conexión a las ${at}. Revísalo antes de enviarlo: la conversación pudo haber avanzado.`
+    });
+  };
+  const flushPending = async () => {
+    if (flushingRef.current || dialogOpenRef.current || !ownsRef.current) return;
+    flushingRef.current = true;
+    try {
+      // In the app the service records, keeps and transcribes; it only hands
+      // over the text.
+      if (isNative() && window.muxtermNative.pendingList) {
+        let list = [];
+        try { list = JSON.parse(window.muxtermNative.pendingList() || '[]'); } catch (e) {}
+        const it = list.find(x => !snoozed('n' + x.id));
+        if (it) { openRecovered({ terminalId: it.terminalId, text: it.text, createdAt: it.createdAt, nativeId: it.id }); return; }
+      }
+      const items = await listPending();
+      for (const it of items) {
+        if (snoozed(it.id)) continue;
+        if (Date.now() - it.createdAt > 7 * 24 * 3600 * 1000) { await removePending(it.id); continue; }
+        const mine = await claimPending(it.id);
+        if (!mine) continue;   // another window, or still uploading
+        let text = mine.text;
+        if (!text) {
+          let res;
+          try { res = await transcribe(blobOf(mine)); } catch (e) { await releasePending(it.id); return; }
+          if (isTransportFailure(null, res.status) || res.status === 401 || res.status === 403) { await releasePending(it.id); return; }
+          if (!res.ok || !res.text) {
+            await removePending(it.id);
+            setVoiceToast({ text: 'Una grabación guardada no se pudo transcribir: ' + (res.message || 'sin texto'), tone: 'error' });
+            setTimeout(() => setVoiceToast(null), 6000);
+            continue;
+          }
+          text = res.text;
+          await updatePending(it.id, { text });
+        }
+        if (dialogOpenRef.current) { await releasePending(it.id); return; }
+        openRecovered({ terminalId: mine.terminalId, text, createdAt: mine.createdAt, pendingId: it.id, brief: mine.brief });
+        return;
+      }
+    } finally {
+      flushingRef.current = false;
+    }
+  };
+  flushRef.current = flushPending;
+  useEffect(() => { dialogOpenRef.current = voiceDialog.open; }, [voiceDialog.open]);
 
   // Inside the companion app the service records; it pushes its state here
   // once a second so the mic buttons show "recording" like they do in a browser.
   const isNative = () => typeof window !== 'undefined' && !!(window.muxtermNative && window.muxtermNative.dictate);
+  ownsRef.current = panels.some(p => p.id === activePanel);
+  // Look for kept dictations when the server can be reached again: the socket
+  // reconnecting is the real sign (behind Tailscale the network can be "up"
+  // with the server out of reach), plus coming back to the page, and a slow
+  // timer for whatever those miss.
+  useEffect(() => {
+    const kick = () => { if (flushRef.current) flushRef.current(); };
+    const onVis = () => { if (document.visibilityState === 'visible') kick(); };
+    window.addEventListener('online', kick);
+    document.addEventListener('visibilitychange', onVis);
+    if (socket) socket.on('connect', kick);
+    const first = setTimeout(kick, 3000);
+    const every = setInterval(kick, 60000);
+    return () => {
+      window.removeEventListener('online', kick);
+      document.removeEventListener('visibilitychange', onVis);
+      if (socket) socket.off('connect', kick);
+      clearTimeout(first);
+      clearInterval(every);
+    };
+  }, [socket]);
+  // The next one, once the dialog is out of the way.
+  useEffect(() => {
+    if (voiceDialog.open) return;
+    const t = setTimeout(() => { if (flushRef.current) flushRef.current(); }, 1200);
+    return () => clearTimeout(t);
+  }, [voiceDialog.open]);
   useEffect(() => {
     // One PanelManager per window is mounted; only the one holding the
     // active pane speaks for the page.
@@ -151,6 +261,10 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
     let hide = null;
     window.muxtermNativeState = (st) => {
       setRecordingPanelId(st && st.recording ? (activePanel || null) : null);
+      if (st && st.pending > 0 && Date.now() - lastNativeFlushRef.current > 5000) {
+        lastNativeFlushRef.current = Date.now();
+        if (flushRef.current) flushRef.current();
+      }
       // The service's status line becomes the same passing notice the browser
       // shows for its own dictations; nothing is shown while it idles.
       const status = (st && st.status) || '';
@@ -160,7 +274,10 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       const s = status.toLowerCase();
       if (s === 'grabando') setVoiceToast({ text: 'Grabando…', tone: 'busy' });
       else if (s === 'transcribiendo') setVoiceToast({ text: 'Transcribiendo…', tone: 'busy' });
-      else if (s.startsWith('enviado:')) {
+      else if (s.startsWith('pendiente')) {
+        setVoiceToast({ text: status.replace(/^pendiente:\s*/i, '').slice(0, 160), tone: 'pending' });
+        hide = setTimeout(() => setVoiceToast(null), 8000);
+      } else if (s.startsWith('enviado:')) {
         setVoiceToast({ text: status.slice(8).trim(), tone: 'ok' });
         hide = setTimeout(() => setVoiceToast(null), 4000);
       } else if (/^(falló|no se pudo|audio falló|sin sesión|grabación|sin permiso)/.test(s)) {
@@ -324,72 +441,115 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
     if (!r.ok || d.status !== 'ok') throw new Error(d.message || 'No se pudo enviar');
   };
 
+  // A cut mobile link often hangs instead of failing: give up after a while
+  // so the recording can be kept for later. userSignal is the dialog's Cancel.
+  const TRANSCRIBE_TIMEOUT_MS = 90000;
+  const transcribe = async (blob, userSignal = null) => {
+    const form = new FormData();
+    const ext = (blob.type || '').includes('mp4') ? 'mp4' : (blob.type || '').includes('ogg') ? 'ogg' : 'webm';
+    form.append('audio', blob, `audio.${ext}`);
+    const ctl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, TRANSCRIBE_TIMEOUT_MS);
+    const onUser = () => ctl.abort();
+    if (userSignal) userSignal.addEventListener('abort', onUser);
+    try {
+      const r = await fetch('/api/voice/transcribe', {
+        method: 'POST', headers: { Authorization: `Bearer ${getToken()}` }, body: form, signal: ctl.signal
+      });
+      const data = await r.json().catch(() => ({}));
+      return { status: r.status, ok: r.ok && data.status === 'ok', text: (data.text || '').trim(), message: data.message || '' };
+    } catch (e) {
+      if (timedOut) { const t = new Error('sin respuesta del servidor'); t.name = 'TimeoutError'; throw t; }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+      if (userSignal) userSignal.removeEventListener('abort', onUser);
+    }
+  };
+
+  // Could not reach the server (or Whisper): the recording stays on the device.
+  const keptForLater = (pendingId, message) => {
+    cue('fail');
+    releasePending(pendingId);
+    setVoiceToast({ text: (message ? message + ' ' : 'Sin conexión. ') + 'La grabación quedó guardada en este dispositivo y se te mostrará para revisarla cuando vuelva la conexión.', tone: 'pending' });
+    setTimeout(() => setVoiceToast(null), 8000);
+  };
+
   const transcribeAndReview = async (terminalId, blob, autoSend = false, brief = false) => {
+    // Kept before the upload, so a dropped connection or a closed page does
+    // not lose it; removed once it went through or was turned down.
+    const pendingId = await savePending({ terminalId, blob, brief });
     if (autoSend) {
       // No dialog: transcribe and send, then say what went out. Anything that
       // fails falls back to the review dialog rather than dropping the dictation.
       setVoiceToast({ text: 'Transcribiendo…', tone: 'busy' });
-      try {
-        const form = new FormData();
-        const ext = (blob.type || '').includes('mp4') ? 'mp4' : (blob.type || '').includes('ogg') ? 'ogg' : 'webm';
-        form.append('audio', blob, `audio.${ext}`);
-        const r = await fetch('/api/voice/transcribe', {
-          method: 'POST', headers: { Authorization: `Bearer ${getToken()}` }, body: form
-        });
-        const data = await r.json().catch(() => ({}));
-        if (!r.ok || data.status !== 'ok' || !(data.text || '').trim()) {
-          cue('fail');
-          setVoiceToast(null);
-          setVoiceDialog({ open: true, terminalId, text: data.text || '', loading: false, error: data.message || 'No se entendió el audio', brief });
-          return;
-        }
-        await sendText(terminalId, data.text.trim(), brief);
-        setVoiceToast({ text: data.text.trim(), tone: 'ok' });
-        setTimeout(() => setVoiceToast(null), 4000);
-      } catch (e) {
+      let res;
+      try { res = await transcribe(blob); } catch (e) { res = { error: e }; }
+      if (pendingId && (res.error || isTransportFailure(null, res.status))) { keptForLater(pendingId, res.message); return; }
+      if (res.error || !res.ok || !res.text) {
+        removePending(pendingId);
         cue('fail');
         setVoiceToast(null);
-        setVoiceDialog({ open: true, terminalId, text: '', loading: false, error: 'No se pudo enviar: ' + e.message, brief });
+        setVoiceDialog({ open: true, terminalId, text: res.text || '', loading: false, error: res.error ? 'Error de red al transcribir.' : (res.message || 'No se entendió el audio'), brief });
+        return;
+      }
+      await updatePending(pendingId, { text: res.text });
+      try {
+        await sendText(terminalId, res.text, brief);
+        removePending(pendingId);
+        setVoiceToast({ text: res.text, tone: 'ok' });
+        setTimeout(() => setVoiceToast(null), 4000);
+      } catch (e) {
+        // The text is not lost: it stays in the dialog (and on the device).
+        // It is not sent again on its own: the first try may have landed.
+        cue('fail');
+        setVoiceToast(null);
+        setVoiceDialog({ open: true, terminalId, text: res.text, loading: false, error: 'No se pudo enviar: ' + e.message, brief, pendingId });
       }
       return;
     }
     // Open the dialog immediately in a loading state while Whisper runs.
     // Only the latest request may fill it: Cancel, or a newer dictation,
-    // makes this one's answer go nowhere.
-    if (reviewReqRef.current) { try { reviewReqRef.current.abort(); } catch (e) {} }
+    // makes this one's answer go nowhere (and drops its recording).
+    if (reviewReqRef.current) {
+      try { reviewReqRef.current.abort(); } catch (e) {}
+      removePending(reviewReqRef.current.pendingId);
+    }
     const ctl = new AbortController();
+    ctl.pendingId = pendingId;
     reviewReqRef.current = ctl;
     setVoiceDialog({ open: true, terminalId, text: '', loading: true, error: '' });
-    try {
-      const form = new FormData();
-      const ext = (blob.type || '').includes('mp4') ? 'mp4' : (blob.type || '').includes('ogg') ? 'ogg' : 'webm';
-      form.append('audio', blob, `audio.${ext}`);
-      const r = await fetch('/api/voice/transcribe', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${getToken()}` },
-        body: form,
-        signal: ctl.signal
-      });
-      const data = await r.json().catch(() => ({}));
-      if (reviewReqRef.current !== ctl) return;
-      reviewReqRef.current = null;
-      if (!r.ok || data.status !== 'ok') {
-        setVoiceDialog({ open: true, terminalId, text: '', loading: false, error: data.message || 'No se pudo transcribir el audio.' });
-        return;
-      }
-      setVoiceDialog({ open: true, terminalId, text: data.text || '', loading: false, error: '' });
-    } catch (e) {
-      if (reviewReqRef.current !== ctl) return;   // cancelled: nothing to say
-      reviewReqRef.current = null;
-      setVoiceDialog({ open: true, terminalId, text: '', loading: false, error: 'Error de red al transcribir.' });
+    let res;
+    try { res = await transcribe(blob, ctl.signal); } catch (e) { res = { error: e }; }
+    if (reviewReqRef.current !== ctl) return;   // cancelled: nothing to say
+    reviewReqRef.current = null;
+    if (pendingId && (res.error || isTransportFailure(null, res.status))) {
+      releasePending(pendingId);
+      setVoiceDialog({ open: true, terminalId, text: '', loading: false,
+        error: (res.message ? res.message + ' ' : 'Sin conexión. ') + 'La grabación quedó guardada en este dispositivo: se transcribe y se te muestra aquí cuando vuelva la conexión.' });
+      return;
     }
+    if (res.error || !res.ok) {
+      removePending(pendingId);
+      setVoiceDialog({ open: true, terminalId, text: '', loading: false, error: res.error ? 'Error de red al transcribir.' : (res.message || 'No se pudo transcribir el audio.') });
+      return;
+    }
+    await updatePending(pendingId, { text: res.text });
+    setVoiceDialog({ open: true, terminalId, text: res.text, loading: false, error: '', pendingId });
   };
 
   const sendVoiceText = async () => {
     const { terminalId, text, brief } = voiceDialog;
     if (!terminalId || !text.trim()) return;
-    try { await sendText(terminalId, text.trim(), !!brief); } catch (e) {}
-    closeVoiceDialog();
+    try {
+      await sendText(terminalId, text.trim(), !!brief);
+    } catch (e) {
+      // Stays open with the text: closing used to lose it.
+      setVoiceDialog(v => ({ ...v, error: 'No se pudo enviar: ' + e.message }));
+      return;
+    }
+    closeVoiceDialog(true);   // sent: nothing left to keep
   };
   const emitScroll = (terminalId, direction) => {
     const now = Date.now();
@@ -1377,11 +1537,12 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
           // (the modo voz mic sits right there).
           pointerEvents: 'none',
           backgroundColor: 'rgba(18,18,18,0.97)',
-          border: `1px solid ${voiceToast.tone === 'error' ? '#8a3b3b' : voiceToast.tone === 'busy' ? '#555' : '#2e6b3e'}`,
+          border: `1px solid ${voiceToast.tone === 'error' ? '#8a3b3b' : voiceToast.tone === 'pending' ? '#8a6d1f' : voiceToast.tone === 'busy' ? '#555' : '#2e6b3e'}`,
           color: '#ddd', fontSize: '12px', boxShadow: '0 4px 18px rgba(0,0,0,0.5)'
         }}>
           {voiceToast.tone === 'ok' && <Box component="span" sx={{ color: '#00aa55', mr: 0.75 }}>Enviado:</Box>}
           {voiceToast.tone === 'error' && <Box component="span" sx={{ color: '#ff6b6b', mr: 0.75 }}>Error:</Box>}
+          {voiceToast.tone === 'pending' && <Box component="span" sx={{ color: '#e0b050', mr: 0.75 }}>Pendiente:</Box>}
           <Box component="span" sx={{ opacity: 0.9 }}>{voiceToast.text}</Box>
         </Box>
       )}
@@ -1389,12 +1550,12 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       {/* Voice transcription review — edit before sending into the terminal */}
       <Dialog
         open={voiceDialog.open}
-        onClose={closeVoiceDialog}
+        onClose={() => closeVoiceDialog(!voiceDialog.recovered)}
         maxWidth="sm" fullWidth
         PaperProps={{ sx: { backgroundColor: '#1a1a1a' } }}
       >
         <DialogTitle sx={{ color: '#ccc', fontSize: '14px', borderBottom: '1px solid #333', py: 1 }}>
-          Revisar mensaje de voz
+          {voiceDialog.recovered ? 'Mensaje de voz guardado sin conexión' : 'Revisar mensaje de voz'}
         </DialogTitle>
         <DialogContent sx={{ pt: 2 }}>
           {voiceDialog.loading ? (
@@ -1402,10 +1563,16 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
               <CircularProgress size={24} sx={{ color: '#00ff00' }} />
               <span>Transcribiendo…</span>
             </Box>
-          ) : voiceDialog.error ? (
+          ) : voiceDialog.error && !voiceDialog.text ? (
             <Typography sx={{ color: '#ff6b6b', fontSize: '13px', py: 1 }}>{voiceDialog.error}</Typography>
           ) : (
             <>
+              {voiceDialog.error && (
+                <Typography sx={{ color: '#ff6b6b', fontSize: '12px', mb: 1 }}>{voiceDialog.error}</Typography>
+              )}
+              {voiceDialog.note && (
+                <Typography sx={{ color: '#e0b050', fontSize: '12px', mb: 1 }}>{voiceDialog.note}</Typography>
+              )}
               <Typography sx={{ color: '#888', fontSize: '11px', mb: 1 }}>
                 Corrige lo que haga falta y envíalo: se escribe en el terminal y se envía con Enter.
               </Typography>
@@ -1420,8 +1587,8 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
           )}
         </DialogContent>
         <DialogActions sx={{ borderTop: '1px solid #333' }}>
-          <Button onClick={closeVoiceDialog} sx={{ color: '#888' }}>
-            Cancelar
+          <Button onClick={() => closeVoiceDialog(true)} sx={{ color: '#888' }}>
+            {voiceDialog.recovered ? 'Descartar' : 'Cancelar'}
           </Button>
           <Button
             onClick={sendVoiceText}

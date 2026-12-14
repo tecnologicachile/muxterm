@@ -134,7 +134,8 @@ public class MainActivity extends Activity {
             // way it does when it records itself in a browser.
             if (web != null) {
                 web.evaluateJavascript("window.muxtermNativeState&&window.muxtermNativeState({recording:"
-                        + HandsFreeService.recordingNow + ",status:" + org.json.JSONObject.quote(st == null ? "detenido" : st) + "})", null);
+                        + HandsFreeService.recordingNow + ",status:" + org.json.JSONObject.quote(st == null ? "detenido" : st)
+                        + ",pending:" + Pending.readyCount(MainActivity.this) + "})", null);
             }
             ui.postDelayed(this, 1000);
         }
@@ -176,6 +177,24 @@ public class MainActivity extends Activity {
                         .build();
                 nm.notify((int) (System.currentTimeMillis() % 100000), n);
             } catch (Exception e) { /* a missed notice is not worth a crash */ }
+        }
+
+        /** Dictations kept without a connection, already transcribed, for review. */
+        @JavascriptInterface
+        public String pendingList() {
+            return Pending.ready(MainActivity.this).toString();
+        }
+
+        /** Sent from the page, or turned down there: either way it is done. */
+        @JavascriptInterface
+        public void resolvePending(String id) {
+            Pending.remove(MainActivity.this, id);
+            // Only to refresh its notice: a stopped service stays stopped.
+            if (HandsFreeService.status == null) return;
+            try {
+                startService(new android.content.Intent(MainActivity.this, HandsFreeService.class)
+                        .setAction(HandsFreeService.ACTION_PENDING));
+            } catch (Exception ignored) { }
         }
 
         @JavascriptInterface

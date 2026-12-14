@@ -94,9 +94,16 @@ final class Api {
         JSONObject j;
         try { j = new JSONObject(sb.length() == 0 ? "{}" : sb.toString()); }
         catch (Exception e) { j = new JSONObject(); }
-        if (code >= 400) {
-            throw new IOException(j.optString("message", "HTTP " + code));
-        }
+        String msg = j.optString("message", "HTTP " + code);
+        // 502/503/504: muxterm or Whisper out of reach, worth trying again
+        // later, like a dropped connection. Anything else is an answer.
+        if (code == 502 || code == 503 || code == 504) throw new IOException(msg);
+        if (code >= 400) throw new ServerError(msg);
         return j;
+    }
+
+    /** The server answered and said no (silence, no key, unknown terminal). */
+    static final class ServerError extends IOException {
+        ServerError(String m) { super(m); }
     }
 }

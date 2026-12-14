@@ -18,6 +18,8 @@ import android.media.MediaRecorder;
 import android.media.ToneGenerator;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -27,6 +29,9 @@ import android.os.SystemClock;
 import android.view.KeyEvent;
 
 import java.io.File;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -46,6 +51,8 @@ public class HandsFreeService extends Service {
 
     static final String ACTION_STOP = "cl.tecnologicachile.muxterm.STOP";
     static final String ACTION_TOGGLE = "cl.tecnologicachile.muxterm.TOGGLE";
+    /** The page resolved a kept dictation: refresh the notice. */
+    static final String ACTION_PENDING = "cl.tecnologicachile.muxterm.PENDING";
     static final String PREFS = "muxterm";
     private static final String CHANNEL = "handsfree";
     private static final int NOTIF_ID = 1;
@@ -67,6 +74,19 @@ public class HandsFreeService extends Service {
     private PowerManager.WakeLock wake;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+
+    // Kept dictations (see Pending): retried when the network comes back, and
+    // with a growing wait while muxterm stays out of reach — behind Tailscale
+    // the phone can be online and the server still not answer.
+    private static final long RETRY_MIN = 15000;
+    private static final long RETRY_MAX = 5 * 60 * 1000L;
+    private long retryDelay = RETRY_MIN;
+    private ConnectivityManager.NetworkCallback netCb;
+    /** Dictations whose first upload is still running; the retry leaves them alone. */
+    private final Set<String> inFlight = Collections.synchronizedSet(new HashSet<String>());
+    private final Runnable retryNow = new Runnable() {
+        @Override public void run() { retryPending(); }
+    };
 
     @Override
     public void onCreate() {
@@ -106,6 +126,22 @@ public class HandsFreeService extends Service {
 
         startAudio();
         status = "listo";
+
+        // Whatever an earlier run left: half recordings go, kept ones are retried.
+        Pending.cleanup(this, null);
+        try {
+            netCb = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network n) {
+                    main.post(new Runnable() {
+                        @Override public void run() { retryDelay = RETRY_MIN; scheduleRetry(3000); }
+                    });
+                }
+            };
+            ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).registerDefaultNetworkCallback(netCb);
+        } catch (Exception e) {
+            netCb = null;
+        }
+        scheduleRetry(4000);
     }
 
     @Override
@@ -118,6 +154,7 @@ public class HandsFreeService extends Service {
         // WebView is refused on this device even with the permission held,
         // and the native recorder is the path already proven to work.
         if (intent != null && ACTION_TOGGLE.equals(intent.getAction())) press(true);
+        if (intent != null && ACTION_PENDING.equals(intent.getAction())) refreshPendingNotice();
         return START_STICKY;
     }
 
@@ -194,7 +231,9 @@ public class HandsFreeService extends Service {
             // in use, on top of the media playback type we already hold.
             foreground("Grabando… pulsa de nuevo para enviar", true);
             wakeOn();
-            recFile = new File(getCacheDir(), "dictado.m4a");
+            // Its own file each time, in the app's storage (not the cache,
+            // which Android may empty): it may have to wait for a connection.
+            recFile = Pending.newAudio(this);
             recorder = new MediaRecorder();
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
@@ -235,7 +274,7 @@ public class HandsFreeService extends Service {
             tone(ToneGenerator.TONE_PROP_NACK);
             return;
         }
-        try { recorder.stop(); } catch (Exception e) { releaseRecorder(); wakeOff(); status = "grabación vacía"; tone(ToneGenerator.TONE_PROP_NACK); foreground("Grabación vacía", false); return; }
+        try { recorder.stop(); } catch (Exception e) { releaseRecorder(); wakeOff(); if (recFile != null) recFile.delete(); status = "grabación vacía"; tone(ToneGenerator.TONE_PROP_NACK); foreground("Grabación vacía", false); return; }
         releaseRecorder();
         if (!fromScreen) tone(ToneGenerator.TONE_PROP_ACK);        // heard you; now working
         busy = true;
@@ -247,41 +286,147 @@ public class HandsFreeService extends Service {
         final String token = p.getString("token", "");
         final String terminal = p.getString("terminalId", "");
         final File file = recFile;
+        final String id = Pending.idOf(file);
+        // Kept before the upload: if the connection drops, or the service
+        // dies on the way, the recording is still here.
+        inFlight.add(id);
+        Pending.create(file, terminal);
 
         io.execute(new Runnable() {
             @Override public void run() {
                 String result;
-                boolean ok;
+                String notice;
+                int kind;
                 try {
                     String text = Api.transcribe(base, token, file);
-                    Api.send(base, token, terminal, text);
-                    result = "Enviado: " + (text.length() > 60 ? text.substring(0, 60) + "…" : text);
-                    ok = true;
-                } catch (Exception e) {
+                    Pending.setText(HandsFreeService.this, id, text);
+                    try {
+                        Api.send(base, token, terminal, text);
+                        Pending.remove(HandsFreeService.this, id);
+                        result = "Enviado: " + (text.length() > 60 ? text.substring(0, 60) + "…" : text);
+                        notice = result;
+                        kind = SENT;
+                    } catch (Exception e) {
+                        // Not sent again on its own: the first try may have
+                        // landed. The page shows it for review.
+                        result = "pendiente: no se pudo enviar (" + e.getMessage() + "). El texto quedó guardado: abre muxterm para revisarlo y enviarlo.";
+                        notice = "No se pudo enviar: abre muxterm para revisarlo";
+                        kind = KEPT_TEXT;
+                    }
+                } catch (Api.ServerError e) {
+                    // The server answered (silence, no key): retrying gets the same.
+                    Pending.remove(HandsFreeService.this, id);
                     result = "Falló: " + e.getMessage();
-                    ok = false;
+                    notice = result;
+                    kind = FAILED;
+                } catch (Exception e) {
+                    result = "pendiente: sin conexión. La grabación quedó guardada en el teléfono y se transcribe cuando vuelva la conexión.";
+                    notice = "Sin conexión: grabación guardada";
+                    kind = KEPT_AUDIO;
                 }
+                inFlight.remove(id);
                 final String r = result;
-                final boolean good = ok;
+                final String n = notice;
+                final int k = kind;
                 main.post(new Runnable() {
                     @Override public void run() {
                         busy = false;
                         status = r;
-                        foreground(r, false);
-                        // Silence means it went; only a failure makes a sound.
-                        if (!good) tone(ToneGenerator.TONE_PROP_NACK);
+                        foreground(n, false);
+                        // Silence means it went; a failure sounds, and "kept for
+                        // later" has its own sound.
+                        if (k == FAILED) tone(ToneGenerator.TONE_PROP_NACK);
+                        else if (k != SENT) tone(ToneGenerator.TONE_PROP_PROMPT);
                         wakeOff();
-                        if (file != null) file.delete();
-                        // Back to the resting message after a while.
+                        if (k == KEPT_AUDIO) { retryDelay = RETRY_MIN; scheduleRetry(retryDelay); }
+                        // Back to the resting message (or the pending one) after a while.
                         main.postDelayed(new Runnable() {
-                            @Override public void run() {
-                                if (!recording && !busy) updateNotification("Manos libres listo — pulsa el auricular para dictar", false);
-                            }
+                            @Override public void run() { refreshPendingNotice(); }
                         }, 8000);
                     }
                 });
             }
         });
+    }
+
+    private static final int SENT = 0, KEPT_AUDIO = 1, KEPT_TEXT = 2, FAILED = 3;
+
+    private void scheduleRetry(long delay) {
+        main.removeCallbacks(retryNow);
+        main.postDelayed(retryNow, delay);
+    }
+
+    /**
+     * Transcribes what was kept without a connection. Only transcribes: the
+     * text waits for the person to see it in the page (Pending.ready).
+     */
+    private void retryPending() {
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        final String base = p.getString("baseUrl", "");
+        final String token = p.getString("token", "");
+        if (base.isEmpty() || token.isEmpty()) return;
+        io.execute(new Runnable() {
+            @Override public void run() {
+                boolean offline = false;
+                int done = 0;
+                String failed = null;
+                for (String id : Pending.untranscribed(HandsFreeService.this)) {
+                    if (inFlight.contains(id)) continue;
+                    try {
+                        String text = Api.transcribe(base, token, Pending.audioOf(HandsFreeService.this, id));
+                        Pending.setText(HandsFreeService.this, id, text);
+                        done++;
+                    } catch (Api.ServerError e) {
+                        Pending.remove(HandsFreeService.this, id);
+                        failed = e.getMessage();
+                    } catch (Exception e) {
+                        offline = true;
+                        break;
+                    }
+                }
+                final boolean off = offline;
+                final int got = done;
+                final String fm = failed;
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        if (off) {
+                            scheduleRetry(retryDelay);
+                            retryDelay = Math.min(retryDelay * 2, RETRY_MAX);
+                        } else {
+                            retryDelay = RETRY_MIN;
+                        }
+                        if (recording || busy) return;
+                        if (fm != null) {
+                            status = "Falló: una grabación guardada no se pudo transcribir (" + fm + ")";
+                            tone(ToneGenerator.TONE_PROP_NACK);
+                        }
+                        // Screen off, this sound is the only sign the kept
+                        // dictation is ready to review.
+                        if (got > 0) tone(ToneGenerator.TONE_PROP_PROMPT);
+                        refreshPendingNotice();
+                    }
+                });
+            }
+        });
+    }
+
+    /** The resting notice, or what is still kept on the phone. Main thread. */
+    private void refreshPendingNotice() {
+        if (recording || busy) return;
+        int waiting = Pending.untranscribed(this).size();
+        int ready = Pending.readyCount(this);
+        if (ready > 0) {
+            status = "pendiente: " + (ready == 1 ? "1 mensaje de voz guardado" : ready + " mensajes de voz guardados")
+                    + " por revisar. Abre muxterm para enviarlo.";
+            updateNotification(ready == 1 ? "1 mensaje de voz por revisar: abre muxterm" : ready + " mensajes de voz por revisar: abre muxterm", false);
+        } else if (waiting > 0) {
+            status = "pendiente: " + (waiting == 1 ? "1 grabación guardada" : waiting + " grabaciones guardadas")
+                    + ", esperando conexión.";
+            updateNotification(waiting == 1 ? "1 grabación guardada, esperando conexión" : waiting + " grabaciones guardadas, esperando conexión", false);
+        } else if (status == null || status.startsWith("pendiente") || status.startsWith("Enviado") || status.startsWith("Falló")) {
+            status = "listo";
+            updateNotification("Manos libres listo — pulsa el auricular para dictar", false);
+        }
     }
 
     private void releaseRecorder() {
@@ -349,6 +494,10 @@ public class HandsFreeService extends Service {
 
     @Override
     public void onDestroy() {
+        main.removeCallbacks(retryNow);
+        if (netCb != null) {
+            try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(netCb); } catch (Exception ignored) { }
+        }
         status = null;
         recordingNow = false;
         if (recording) { try { recorder.stop(); } catch (Exception ignored) { } }
