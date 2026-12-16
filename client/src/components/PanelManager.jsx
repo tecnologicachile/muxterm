@@ -111,6 +111,33 @@ function agoShort(ts) {
   return `${Math.round(s / 3600)} h`;
 }
 
+/**
+ * What to tell the person when the browser would not hand over the mic.
+ * "Permission denied" covered a mic held by another app (a call, WhatsApp)
+ * too, which sent them looking at the wrong setting. The error's name goes
+ * at the end, for whoever has to diagnose it from a screenshot.
+ */
+async function micErrorMessage(e) {
+  const name = (e && e.name) || 'Error';
+  let text;
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    let state = '';
+    try { state = (await navigator.permissions.query({ name: 'microphone' })).state; } catch (_) {}
+    text = state === 'denied'
+      ? 'El navegador tiene bloqueado el micrófono para este sitio. Toca el ícono a la izquierda de la dirección, entra a Permisos, cambia Micrófono a Permitir y vuelve a intentarlo.'
+      : 'No se dio permiso para usar el micrófono. Vuelve a tocar el micrófono y elige Permitir.';
+  } else if (name === 'NotReadableError' || name === 'AbortError') {
+    text = 'El micrófono está ocupado: otra app lo está usando (una llamada, WhatsApp, una grabación). Ciérrala y vuelve a intentarlo.';
+  } else if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+    text = 'No se encontró un micrófono en este dispositivo.';
+  } else if (name === 'NotSupportedError') {
+    text = 'Este navegador no puede grabar audio aquí.';
+  } else {
+    text = `No se pudo usar el micrófono${e && e.message ? `: ${e.message}` : '.'}`;
+  }
+  return `${text} (${name})`;
+}
+
 function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerminalCreated, onRenamePanel, onMinimizePanel, onReorderPanels, onSftpPathChange, onPanelSettings, onPanelChatView, windowId, onPanelDragStart, onPanelDragEnd, claudeStatus = {}, unseen = {}, voiceNav = null }) {
   const saveKey = (suffix) => windowId ? `muxterm-${windowId}-${suffix}` : undefined;
   const { socket } = useSocket();
@@ -382,7 +409,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setVoiceDialog({ open: true, terminalId: panel.terminalId, text: '', loading: false, error: 'Microphone not available (needs HTTPS).' });
+      setVoiceDialog({ open: true, terminalId: panel.terminalId, text: '', loading: false, error: 'Este navegador no ofrece el micrófono en esta página (necesita HTTPS).' });
       return;
     }
     try {
@@ -403,7 +430,8 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
     } catch (e) {
       stopStream();
       cue('fail');
-      setVoiceDialog({ open: true, terminalId: panel.terminalId, text: '', loading: false, error: 'Microphone permission denied.' });
+      const error = await micErrorMessage(e);
+      setVoiceDialog({ open: true, terminalId: panel.terminalId, text: '', loading: false, error });
     }
   };
 
