@@ -41,6 +41,7 @@ import SpecialKeysToolbar from './SpecialKeysToolbar';
 import { useSocket } from '../utils/SocketContext';
 import { v4 as uuidv4 } from 'uuid';
 import logger from '../utils/logger';
+import { cachedWorkspace, saveWorkspace } from '../utils/localCache';
 
 function TerminalView() {
   const navigate = useNavigate();
@@ -54,14 +55,19 @@ function TerminalView() {
     }
   }, [authUser]);
   const { socket } = useSocket();
-  const [panels, setPanels] = useState([]);
-  const [activePanel, setActivePanel] = useState(null);
+  // The last workspace of this device, painted until the server's arrives.
+  // Until then nothing is saved and no terminal is mounted: what is buffered
+  // while offline would replay over the real layout.
+  const [bootWs] = useState(cachedWorkspace);
+  const [wsReady, setWsReady] = useState(false);
+  const [panels, setPanels] = useState(() => (bootWs ? bootWs.panels : []));
+  const [activePanel, setActivePanel] = useState(() => (bootWs ? bootWs.activePanel || bootWs.panels[0].id : null));
   // Windows (tabs) — each panel belongs to one window
-  const [windows, setWindows] = useState([{ id: 'w1', name: 'Window 1' }]);
-  const [activeWindowId, setActiveWindowId] = useState('w1');
+  const [windows, setWindows] = useState(() => (bootWs && bootWs.windows && bootWs.windows.length ? bootWs.windows : [{ id: 'w1', name: 'Window 1' }]));
+  const [activeWindowId, setActiveWindowId] = useState(() => (bootWs && bootWs.activeWindowId) || 'w1');
   // Which pane you were on in each window, so coming back to a window lands
   // you where you left it rather than on its first pane.
-  const [lastActiveByWindow, setLastActiveByWindow] = useState({});
+  const [lastActiveByWindow, setLastActiveByWindow] = useState(() => (bootWs && bootWs.lastActiveByWindow) || {});
   const [renamingWindowId, setRenamingWindowId] = useState(null);
   const [renameWindowValue, setRenameWindowValue] = useState('');
   const [draggingPanelForWindow, setDraggingPanelForWindow] = useState(null);
@@ -112,6 +118,7 @@ function TerminalView() {
   const [notifyPref, setNotifyPref] = useState(() => {
     try { return localStorage.getItem('muxterm-notify') === '1'; } catch (e) { return false; }
   });
+  const [newUi, setNewUi] = useState(false);
   const [docVisible, setDocVisible] = useState(typeof document === 'undefined' || !document.hidden);
   useEffect(() => {
     const h = () => setDocVisible(!document.hidden);
@@ -143,7 +150,7 @@ function TerminalView() {
   const [settingsRdpCustom, setSettingsRdpCustom] = useState('');
   const [settingsRdpDpi, setSettingsRdpDpi] = useState(96);
   const RDP_PRESETS = ['1920x1080', '1680x1050', '1600x900', '1366x768', '1280x720', '1024x768'];
-  const [minimizedPanels, setMinimizedPanels] = useState([]);
+  const [minimizedPanels, setMinimizedPanels] = useState(() => (bootWs && Array.isArray(bootWs.minimizedPanels) ? bootWs.minimizedPanels : []));
   
   const [terminalCounter, setTerminalCounter] = useState(1);
   const [newTerminalDialogOpen, setNewTerminalDialogOpen] = useState(false);
@@ -571,6 +578,7 @@ function TerminalView() {
     const onMsg = (ev) => {
       const d = ev.data || {};
       if (d.type === 'muxterm-goto' && d.terminalId) goToTerminal(d.terminalId);
+      if (d.type === 'muxterm-new-ui') setNewUi(true);
     };
     navigator.serviceWorker.addEventListener('message', onMsg);
     return () => navigator.serviceWorker.removeEventListener('message', onMsg);
@@ -603,39 +611,33 @@ function TerminalView() {
       });
   })();
 
+  const activePanelRef = useRef(activePanel);
+  useEffect(() => { activePanelRef.current = activePanel; }, [activePanel]);
+
   // Load workspace on mount
   useEffect(() => {
     if (!socket) return;
 
     let workspaceReceived = false;
 
-    const timeoutId = setTimeout(() => {
-      if (!workspaceReceived && panels.length === 0) {
-        const initialPanel = {
-          id: uuidv4(),
-          terminalId: null,
-          name: 'Terminal 1'
-        };
-        setPanels([initialPanel]);
-        setActivePanel(initialPanel.id);
-        setTerminalCounter(2);
-      }
-    }, 2000);
-
     const handleWorkspace = (data) => {
+      if (workspaceReceived) return;
       workspaceReceived = true;
-      clearTimeout(timeoutId);
+      setWsReady(true);
       if (data && data.panels && data.panels.length > 0) {
         // Ensure all panels have a windowId (migration from old format)
         const defaultWin = data.windows && data.windows.length > 0 ? data.windows[0].id : 'w1';
         const migrated = data.panels.map(p => p.windowId ? p : { ...p, windowId: defaultWin });
         setPanels(migrated);
-        setActivePanel(data.activePanel || migrated[0].id);
+        // Opened from the device's copy, you are already looking at a pane:
+        // stay on it unless it is gone.
+        const here = bootWs && migrated.find(p => p.id === activePanelRef.current);
+        setActivePanel(here ? here.id : data.activePanel || migrated[0].id);
         if (data.lastActiveByWindow && typeof data.lastActiveByWindow === 'object') setLastActiveByWindow(data.lastActiveByWindow);
         // Load windows or create default
         if (data.windows && data.windows.length > 0) {
           setWindows(data.windows);
-          setActiveWindowId(data.activeWindowId || data.windows[0].id);
+          setActiveWindowId((here && data.windows.some(w => w.id === here.windowId) && here.windowId) || data.activeWindowId || data.windows[0].id);
         } else {
           setWindows([{ id: 'w1', name: 'Window 1' }]);
           setActiveWindowId('w1');
@@ -662,23 +664,27 @@ function TerminalView() {
       }
     };
 
+    // Asked on each connect until it comes: a link that drops in between
+    // would otherwise leave the page waiting for good.
+    const ask = () => { if (!workspaceReceived) socket.emit('get-workspace'); };
     socket.on('workspace', handleWorkspace);
-    socket.emit('get-workspace');
+    socket.on('connect', ask);
+    if (socket.connected) ask();
 
     return () => {
-      clearTimeout(timeoutId);
       socket.off('workspace', handleWorkspace);
+      socket.off('connect', ask);
     };
   }, [socket]);
 
   // Save workspace whenever panels/windows change
   useEffect(() => {
-    if (socket && panels.length > 0) {
-      socket.emit('update-workspace', {
-        panels, activePanel, minimizedPanels, windows, activeWindowId, lastActiveByWindow
-      });
+    if (socket && wsReady && panels.length > 0) {
+      const data = { panels, activePanel, minimizedPanels, windows, activeWindowId, lastActiveByWindow };
+      socket.emit('update-workspace', data);
+      saveWorkspace(data);
     }
-  }, [panels, activePanel, socket, minimizedPanels, windows, activeWindowId, lastActiveByWindow]);
+  }, [wsReady, panels, activePanel, socket, minimizedPanels, windows, activeWindowId, lastActiveByWindow]);
 
   // Update overflow state on tabs (show/hide arrow buttons)
   useEffect(() => {
@@ -1692,6 +1698,7 @@ function TerminalView() {
              onPanelDragEnd={() => { setDraggingPanelForWindow(null); setDragOverWindowTab(null); }}
              panels={panels.filter(p => (p.windowId || 'w1') === win.id)}
              activePanel={activePanel}
+             ready={wsReady}
              claudeStatus={claudeStatus}
              unseen={unseen}
              voiceNav={voiceNav}
@@ -3508,6 +3515,21 @@ function TerminalView() {
         </Box>
       )}
 
+      {newUi && updateStatus.state !== 'applied' && (
+        // The page opened from the copy on this device and the server has a
+        // newer one, already downloaded.
+        <Box sx={{
+          position: 'fixed', top: 70, right: 16, zIndex: 2000, backgroundColor: 'rgba(20,20,20,0.97)',
+          border: '1px solid #2e6b45', borderRadius: 2, padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 1
+        }}>
+          <Typography sx={{ fontSize: '12px', color: '#ddd' }}>Hay una versión nueva de muxterm</Typography>
+          <Button size="small" color="success" onClick={() => window.location.reload()} sx={{ fontSize: '11px', textTransform: 'none' }}>Actualizar</Button>
+          <IconButton size="small" sx={{ color: '#888', p: 0.3 }} onClick={() => setNewUi(false)} title="Después">
+            <CloseIcon sx={{ fontSize: 14 }} />
+          </IconButton>
+        </Box>
+      )}
+
       {updateStatus.state === 'applied' && (
         <Box sx={{
           position: 'fixed', top: 70, right: 16, zIndex: 2000,
@@ -3522,7 +3544,7 @@ function TerminalView() {
               muxterm actualizado a v{updateStatus.target}
             </Typography>
             <Typography sx={{ fontSize: '10px', color: '#aaa' }}>
-              Recargá la página para usar la nueva versión
+              Recarga la página para usar la nueva versión
             </Typography>
           </Box>
           <Button size="small" variant="contained" color="success"

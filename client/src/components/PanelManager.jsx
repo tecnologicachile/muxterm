@@ -25,6 +25,7 @@ import { useSocket } from '../utils/SocketContext';
 import logger from '../utils/logger';
 import { cue } from '../utils/speech';
 import { savePending, listPending, updatePending, claimPending, releasePending, removePending, blobOf, shouldKeep } from '../utils/pendingVoice';
+import { cachedClaudeTerminals, saveClaudeTerminals } from '../utils/localCache';
 
 // "9 min", "2 h", "35 s": how long something has been going on.
 const PHONE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
@@ -138,7 +139,16 @@ async function micErrorMessage(e) {
   return `${text} (${name})`;
 }
 
-function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerminalCreated, onRenamePanel, onMinimizePanel, onReorderPanels, onSftpPathChange, onPanelSettings, onPanelChatView, windowId, onPanelDragStart, onPanelDragEnd, claudeStatus = {}, unseen = {}, voiceNav = null }) {
+// A pane painted from this device's copy: a live terminal needs the server.
+function Connecting() {
+  return (
+    <Box sx={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#0a0a0a', color: '#777', fontSize: '12px' }}>
+      Conectando con el servidor…
+    </Box>
+  );
+}
+
+function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerminalCreated, onRenamePanel, onMinimizePanel, onReorderPanels, onSftpPathChange, onPanelSettings, onPanelChatView, windowId, onPanelDragStart, onPanelDragEnd, claudeStatus = {}, unseen = {}, voiceNav = null, ready = true }) {
   const saveKey = (suffix) => windowId ? `muxterm-${windowId}-${suffix}` : undefined;
   const { socket } = useSocket();
 
@@ -325,7 +335,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
 
   // ---- Claude Code chat view ----
   // Which terminals currently run Claude Code (so only those get the toggle).
-  const [claudeTerminals, setClaudeTerminals] = useState(() => new Set());
+  const [claudeTerminals, setClaudeTerminals] = useState(() => new Set(cachedClaudeTerminals()));
 
   // The choice lives on the panel (persisted with the layout), and only takes
   // effect while Claude is actually running there — if it exits, the panel
@@ -349,14 +359,17 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
         const r = await fetch('/api/claude/panels', { headers: { Authorization: `Bearer ${getToken()}` } });
         const d = await r.json();
         if (alive && d.status === 'ok') {
-          setClaudeTerminals(new Set((d.panels || []).map(p => p.terminalId)));
+          const ids = (d.panels || []).map(p => p.terminalId);
+          setClaudeTerminals(new Set(ids));
+          saveClaudeTerminals(ids);
         }
       } catch (e) {}
     };
     load();
     const t = setInterval(load, 15000);
-    return () => { alive = false; clearInterval(t); };
-  }, []);
+    if (socket) socket.on('connect', load);
+    return () => { alive = false; clearInterval(t); if (socket) socket.off('connect', load); };
+  }, [socket]);
 
   const toggleChat = (panel) => {
     if (forcedTerminal.has(panel.id)) {
@@ -1190,7 +1203,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
         </Box>
         ); })()}
         <Box data-mux-body sx={{ flexGrow: 1, overflow: 'hidden' }}>
-          {panel.type === 'sftp' ? (
+          {!ready && ['sftp', 'rdp', 'vnc'].includes(panel.type) ? <Connecting /> : panel.type === 'sftp' ? (
             <SftpViewer
               key={`sftp-${panel.id}`}
               sftpConfig={panel.sftpConfig}
@@ -1216,7 +1229,7 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
             {/* The terminal stays mounted under the chat view, so toggling
                 never reloads ttyd nor drops the session. */}
             <Box sx={{ height: '100%', width: '100%', visibility: isChatOn(panel) ? 'hidden' : 'visible' }}>
-            <Terminal
+            {ready && <Terminal
               key={`terminal-${panel.id}-${panel._restoreKey || 0}`}
               terminalId={panel.terminalId}
               isActive={isActive}
@@ -1230,7 +1243,8 @@ function PanelManager({ panels, activePanel, onPanelSelect, onPanelClose, onTerm
               }}
               panelId={panel.id}
               onActivityChange={handleActivityChange}
-            />
+            />}
+            {!ready && !isChatOn(panel) && <Connecting />}
             </Box>
             {isChatOn(panel) && (
               <Box sx={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>

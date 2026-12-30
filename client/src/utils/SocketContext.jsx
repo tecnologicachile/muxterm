@@ -19,7 +19,9 @@ export const SocketProvider = ({ children }) => {
   useEffect(() => {
     if (token) {
       const newSocket = io('/', {
-        auth: { token },
+        // `sw`: whether this page runs from the interface kept on the device
+        // (GET /api/diag/sockets shows it; a WebView has no other way to tell).
+        auth: { token, sw: !!(navigator.serviceWorker && navigator.serviceWorker.controller) },
         // Keep polling as a fallback: on flaky mobile networks a websocket can
         // be slow to re-establish; polling connects fast and upgrades after.
         transports: ['websocket', 'polling'],

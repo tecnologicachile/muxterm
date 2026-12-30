@@ -21,6 +21,27 @@
     // is not trusted, so the outcome doubles as a check for whether this device
     // has our root CA installed.
     window.__muxtermCert = 'unknown';
+    // The page may come from the copy the worker keeps. If that copy ever
+    // fails to start, drop it and load from the server, once: inside the app
+    // there is no other way out. Not bundled, so it works when the bundle
+    // does not. Without a server there is nothing better to load.
+    (function () {
+      function rescue() {
+        var root = document.getElementById('root');
+        if ((root && root.childNodes.length) || sessionStorage.getItem('muxterm-rescued')) return;
+        if (!navigator.serviceWorker || !navigator.serviceWorker.controller) return;
+        fetch('/api/health', { cache: 'no-store' }).then(function (r) {
+          if (!r.ok) return;
+          sessionStorage.setItem('muxterm-rescued', '1');
+          return navigator.serviceWorker.getRegistrations()
+            .then(function (rs) { return Promise.all(rs.map(function (x) { return x.unregister(); })); })
+            .then(function () { return caches.keys(); })
+            .then(function (ks) { return Promise.all(ks.filter(function (k) { return k.indexOf('muxterm-ui-') === 0; }).map(function (k) { return caches.delete(k); })); })
+            .then(function () { location.reload(); });
+        }).catch(function () {});
+      }
+      setTimeout(rescue, 12000);
+    })();
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('/sw.js')

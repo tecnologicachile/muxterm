@@ -18,7 +18,7 @@ function AppContent() {
         alignItems: 'center',
         height: '100vh'
       }}>
-        Loading...
+        Conectando con el servidor…
       </div>
     );
   }

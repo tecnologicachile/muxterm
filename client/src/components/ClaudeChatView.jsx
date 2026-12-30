@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, memo } from 'react';
 import { Box, Typography, IconButton, TextField, CircularProgress } from '@mui/material';
 import { eventFiles, carriesFiles, uploadFiles } from '../utils/pasteFiles';
+import { loadThread, saveThread, outboxFor, onOutbox, outboxAdd, outboxUpdate, outboxRemove, newMessageId, postMessage } from '../utils/localCache';
 import { pathCandidates, resolvePaths, openPath } from '../utils/filePaths';
 import {
   ExpandMore as ExpandMoreIcon,
@@ -30,7 +31,8 @@ import {
   KeyboardArrowDown as ArrowDownIcon,
   Close as CloseIcon,
   RecordVoiceOver as VoiceModeIcon,
-  RateReview as ReviewIcon
+  RateReview as ReviewIcon,
+  Schedule as ClockIcon
 } from '@mui/icons-material';
 
 // Touch devices have no hover, so the copy buttons stay visible there.
@@ -596,8 +598,10 @@ function ToolCard({ ev }) {
  * Its own component on purpose: the draft lives here, so typing re-renders this
  * box alone instead of the whole conversation on every keystroke.
  */
-export function Composer({ terminalId, waiting, onSent, isActive, recording, onVoiceToggle, suggestion, suggestionFromAi, working, activity, onInterrupt }) {
+export function Composer({ terminalId, waiting, onSent, isActive, recording, onVoiceToggle, suggestion, suggestionFromAi, working, activity, onInterrupt, offline, onQueue, edit }) {
   const [draft, setDraft] = useState('');
+  // A kept message brought back to the box to change it.
+  useEffect(() => { if (edit && edit.text) setDraft(d => (d.trim() ? `${edit.text} ${d}` : edit.text)); }, [edit]);
   // A suggestion put away with × stays away until another one comes.
   const [sugHidden, setSugHidden] = useState('');
   useEffect(() => { if (!suggestion) setSugHidden(''); }, [suggestion]);
@@ -643,22 +647,22 @@ export function Composer({ terminalId, waiting, onSent, isActive, recording, onV
   const send = async (given) => {
     const text = (typeof given === 'string' ? given : draft).trim();
     if (!text || sending || waiting) return;
-    setSending(true);
     setSendError('');
-    try {
-      const token = (() => { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } })();
-      const r = await fetch('/api/claude/send', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ terminalId, text })
-      });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok || d.status !== 'ok') setSendError(d.message || 'No se pudo enviar');
-      else { if (typeof given !== 'string') setDraft(''); if (onSent) onSent(); }
-    } catch (e) {
-      setSendError('Error de red al enviar');
-    }
+    const done = () => { if (typeof given !== 'string') setDraft(''); if (onSent) onSent(); };
+    // Out of reach, or not caught up yet: it is kept and goes out by itself
+    // once the conversation is up to date.
+    const id = newMessageId();
+    const keep = () => {
+      if (onQueue && onQueue(id, text)) done();
+      else setSendError('Error de red al enviar');
+    };
+    if (offline) { keep(); return; }
+    setSending(true);
+    const r = await postMessage({ id, terminalId, text });
     setSending(false);
+    if (r.ok) done();
+    else if (r.reached) setSendError(r.message);
+    else keep();
   };
 
   return (
@@ -1338,6 +1342,27 @@ export function VoiceMode({ title, active, recording, onVoiceToggle, waiting, wo
   );
 }
 
+// A message kept longer than this is not sent without asking.
+const ASK_AFTER_MS = 10 * 60 * 1000;
+/** The last thing Claude said, to tell whether the conversation moved on. */
+function lastReply(events) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.kind === 'text' && !e.narration && !e.sidechain && e.uuid) return e.uuid;
+  }
+  return '';
+}
+
+function OutboxButton({ main, disabled, onClick, children }) {
+  return (
+    <Box component="button" type="button" disabled={disabled} onClick={onClick} sx={{
+      cursor: 'pointer', fontFamily: 'inherit', fontSize: '11.5px', padding: '4px 12px', borderRadius: 1,
+      border: `1px solid ${main ? '#00aa55' : '#555'}`, color: main ? '#9f9' : '#aaa',
+      background: main ? 'rgba(0,170,85,0.15)' : 'transparent', '&:disabled': { opacity: 0.5, cursor: 'default' }
+    }}>{children}</Box>
+  );
+}
+
 /* ---------- main view ---------- */
 
 export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNav, isActive, onNeedsTerminal, recording, onVoiceToggle }) {
@@ -1551,6 +1576,109 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     const a = audioRef.current;
     if (a) { try { a.defaultPlaybackRate = rate; a.playbackRate = rate; } catch (e) {} }
   }, [rate]);
+
+  // ---- opening from this device's copy ----
+  // `cachedRef`: what is on screen is the copy, replaced whole by the first
+  // history (merging would hide a gap). `freshRef`: the thread is up to date.
+  const cachedRef = useRef(false);
+  const freshRef = useRef(false);
+  // …and that is what is on screen: only then can the outbox tell whether
+  // the conversation moved on.
+  const shownRef = useRef(false);
+  const threadRef = useRef([]);
+  const titleRef = useRef('');
+  threadRef.current = events;
+  titleRef.current = title;
+  useEffect(() => {
+    let alive = true;
+    loadThread(terminalId).then(t => {
+      if (!alive || freshRef.current || !t || !t.events.length) return;
+      setEvents(prev => {
+        if (prev.length || freshRef.current) return prev;
+        cachedRef.current = true;
+        return t.events;
+      });
+      if (t.title) setTitle(prev => prev || t.title);
+    });
+    return () => { alive = false; };
+  }, [terminalId]);
+  const keepThread = useCallback(() => {
+    if (freshRef.current && threadRef.current.length) saveThread(terminalId, { events: threadRef.current, title: titleRef.current });
+  }, [terminalId]);
+  useEffect(() => {
+    if (!events.length || cachedRef.current) return;
+    const t = setTimeout(keepThread, 1500);
+    return () => clearTimeout(t);
+  }, [events, title, keepThread]);
+  useEffect(() => {
+    const h = () => { if (document.visibilityState === 'hidden') keepThread(); };
+    document.addEventListener('visibilitychange', h);
+    return () => document.removeEventListener('visibilitychange', h);
+  }, [keepThread]);
+
+  // ---- messages written without connection ----
+  const [outbox, setOutbox] = useState(() => outboxFor(terminalId));
+  const [editing, setEditing] = useState(null);
+  useEffect(() => { const load = () => setOutbox(outboxFor(terminalId)); load(); return onOutbox(load); }, [terminalId]);
+  const queueMessage = (id, text) => outboxAdd({ id, terminalId, text, createdAt: Date.now(), after: lastReply(threadRef.current), state: 'waiting' });
+  const flushingRef = useRef(false);
+  const flushOutbox = useCallback(async () => {
+    if (flushingRef.current || !freshRef.current || !shownRef.current) return;
+    if (!outboxFor(terminalId).some(m => m.state === 'waiting')) return;
+    flushingRef.current = true;
+    try {
+      // Whether each may still go on its own is settled before the first one
+      // does: Claude's answer to it must not hold the ones behind.
+      const go = [];
+      for (const m of outboxFor(terminalId).filter(x => x.state === 'waiting')) {
+        // Timed out earlier, but it may have landed.
+        const c = await postMessage({ id: m.id, terminalId, text: m.text, check: true });
+        if (!c.ok) return;
+        if (c.delivered) { outboxRemove(m.id); continue; }
+        if (!m.cleared) {
+          const why = Date.now() - m.createdAt > ASK_AFTER_MS ? 'Lo escribiste hace un rato.'
+            : lastReply(threadRef.current) !== m.after ? 'Claude respondió algo más después de que lo escribiste.' : '';
+          if (why) { outboxUpdate(m.id, { state: 'review', why }); continue; }
+          outboxUpdate(m.id, { cleared: true });
+        }
+        go.push(m);
+      }
+      for (const m of go) {
+        if (!freshRef.current) return;
+        if (!outboxFor(terminalId).some(x => x.id === m.id && x.state === 'waiting')) continue;   // put away meanwhile
+        const r = await postMessage({ id: m.id, terminalId, text: m.text, queued: true });
+        if (!r.reached) return;
+        if (!r.ok) { outboxUpdate(m.id, { state: 'review', why: `${r.message}.` }); continue; }
+        outboxRemove(m.id);
+        stickRef.current = true;
+        // The server presses Enter a moment after typing: the next text must
+        // not land on the same line.
+        await new Promise(res => setTimeout(res, 2500));
+      }
+    } finally { flushingRef.current = false; }
+  }, [terminalId]);
+  const flushOutboxRef = useRef(flushOutbox);
+  flushOutboxRef.current = flushOutbox;
+  useEffect(() => {
+    if (!freshRef.current || cachedRef.current) return;
+    shownRef.current = true;
+    flushOutboxRef.current();
+  }, [events, error]);
+  const hasWaiting = outbox.some(m => m.state === 'waiting');
+  useEffect(() => {
+    if (!hasWaiting) return;
+    const t = setInterval(() => flushOutboxRef.current(), 5000);
+    return () => clearInterval(t);
+  }, [hasWaiting]);
+  const [reviewSending, setReviewSending] = useState('');
+  const sendReviewed = async (m) => {
+    if (reviewSending) return;
+    setReviewSending(m.id);
+    const r = await postMessage({ id: m.id, terminalId, text: m.text, queued: true });
+    setReviewSending('');
+    if (r.ok) { outboxRemove(m.id); stickRef.current = true; }
+    else outboxUpdate(m.id, { why: r.reached ? `${r.message}.` : 'Sigue sin conexión; inténtalo de nuevo.' });
+  };
 
   const merge = useCallback((incoming) => {
     setEvents(prev => foldEvents(prev.slice(), incoming, orphansRef.current, setTitle).slice(-MAX_THREAD));
@@ -1805,7 +1933,12 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     const onEvents = (payload) => {
       if (!payload || payload.terminalId !== terminalId) return;
       if (payload.backlog || payload.error) linkReadyRef.current();
-      if (payload.error) { setError(payload.error); return; }
+      if (payload.error) {
+        // No session to follow: the copy is of one that ended.
+        if (cachedRef.current) { cachedRef.current = false; setEvents([]); }
+        freshRef.current = true; shownRef.current = true;
+        setError(payload.error); return;
+      }
       setError('');
       // Before the history below moves fileRef on to a new transcript.
       const sameFile = !!(payload.file && fileRef.current === payload.file);
@@ -1821,7 +1954,10 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       // back to the tab. The merge dedupes by uuid, so only wipe when the
       // transcript itself changed (a /clear starts a new file).
       if (payload.backlog) {
-        if (payload.file && fileRef.current && payload.file !== fileRef.current) setEvents([]);
+        if (cachedRef.current || (payload.file && fileRef.current && payload.file !== fileRef.current)) setEvents([]);
+        cachedRef.current = false;
+        freshRef.current = true;
+        shownRef.current = false;   // until it is painted (effect above)
         if (payload.file) fileRef.current = payload.file;
         if (payload.file) {
           // A reconnect re-sends only the recent stretch: keep the older
@@ -1884,8 +2020,8 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       showTimer = setTimeout(() => setLink(l => (l === 'ok' ? 'sync' : l)), 400);
       slowTimer = setTimeout(() => setLink('down'), 8000);
     };
-    const subscribe = () => { syncing(); socket.emit('claude-watch', { terminalId }); };
-    const onDown = () => { clearTimers(); setLink('down'); };
+    const subscribe = () => { freshRef.current = false; shownRef.current = false; syncing(); if (socket.connected) socket.emit('claude-watch', { terminalId }); };
+    const onDown = () => { keepThread(); freshRef.current = false; shownRef.current = false; clearTimers(); setLink('down'); };
     // Back from the screen off, the socket can be dead without knowing it yet,
     // and a live one that is already watching gets no new history. Asking
     // again (unwatch, then watch) brings one either way, and the notice stays
@@ -2581,7 +2717,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       )}
       <Box ref={scrollRef} onScroll={onScroll} data-chat-scroll={terminalId} sx={{
         flex: 1, overflow: 'auto', px: 1.5, py: 1, ...darkScroll,
-        opacity: link !== 'ok' && events.length > 0 ? 0.6 : 1, transition: 'opacity 0.2s'
+        opacity: link === 'down' && events.length > 0 ? 0.6 : 1, transition: 'opacity 0.2s'
       }}>
         {error && <Box sx={{ color: '#ffa726', fontSize: '12px', p: 2, textAlign: 'center' }}>{error}</Box>}
         {!error && events.length === 0 && (
@@ -2611,6 +2747,20 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
                 <MiniMarkdown text={part.text} />
               </Box>
             ) : <MiniMarkdown key={j} text={part.text} />)}
+          </Box>
+        ))}
+        {outbox.map(m => (
+          <Box key={m.id} data-outbox={m.state} sx={{ mb: 1, mt: 1.5, borderLeft: `3px dashed ${m.state === 'review' ? '#ffa726' : '#777'}`, pl: 1.25, backgroundColor: 'rgba(255,255,255,0.03)', py: 0.75, borderRadius: '0 4px 4px 0', color: '#bbb' }}>
+            <Box sx={{ fontSize: '10.5px', color: m.state === 'review' ? '#ffa726' : '#999', mb: 0.25, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+              <ClockIcon sx={{ fontSize: 13 }} />
+              {m.state === 'review' ? `Sin enviar. ${m.why || ''} Revísalo antes de enviarlo.` : 'Se envía al conectar'}
+            </Box>
+            <Box sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: '13px' }}>{m.text}</Box>
+            <Box sx={{ display: 'flex', gap: 0.75, mt: 0.75 }}>
+              {m.state === 'review' && <OutboxButton main disabled={!!reviewSending} onClick={() => sendReviewed(m)}>{reviewSending === m.id ? 'Enviando…' : 'Enviar'}</OutboxButton>}
+              <OutboxButton disabled={reviewSending === m.id} onClick={() => { outboxRemove(m.id); setEditing({ text: m.text }); }}>Editar</OutboxButton>
+              <OutboxButton disabled={reviewSending === m.id} onClick={() => outboxRemove(m.id)}>Descartar</OutboxButton>
+            </Box>
           </Box>
         ))}
         {!working && activity && (
@@ -2889,6 +3039,9 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
         activity={activity}
         onInterrupt={interrupt}
         isActive={isActive}
+        offline={link === 'down' || !freshRef.current}
+        onQueue={queueMessage}
+        edit={editing}
         recording={recording}
         onVoiceToggle={onVoiceToggle}
         onSent={() => { stickRef.current = true; }}

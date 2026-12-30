@@ -189,6 +189,7 @@ app.get('/api/diag/sockets', authenticateToken, (req, res) => {
       transport: s.conn && s.conn.transport ? s.conn.transport.name : null,
       ua: String(s.handshake.headers['user-agent'] || '').slice(0, 90),
       since: s.handshake.time,
+      keptUi: !!(s.handshake.auth && s.handshake.auth.sw),   // page opened from the device's copy
       watching: s.claudeWatching ? [...s.claudeWatching.keys()] : []
     });
   }
@@ -342,12 +343,22 @@ app.post('/api/claude/send', authenticateToken, (req, res) => {
   try {
     const { terminalId } = req.body || {};
     let { text } = req.body || {};
+    // A message with an id may be a retry: typed once is enough.
+    const queuedSend = require('./queued-send');
+    const { clientId, queued, check } = req.body || {};
+    if (queuedSend.wasDelivered(req.user.id, clientId)) return res.json({ status: 'ok', delivered: true });
+    if (check === true) return res.json({ status: 'ok', delivered: false });
+    if (queued === true) {
+      const why = queuedSend.refusal(String(terminalId));
+      if (why) return res.status(409).json({ status: 'error', message: why });
+    }
     const armed = terminalId && briefArmed.get(String(terminalId));
     if (armed) briefArmed.delete(String(terminalId));
     const brief = (req.body && req.body.brief === true)
       || !!(armed && armed.userId === req.user.id && Date.now() - armed.at < BRIEF_TTL_MS);
     if (brief && typeof text === 'string' && text.trim()) text = `${text.trim()} ${BRIEF_SUFFIX}`;
     const r = require('./terminal-input').injectText({ terminalId, text, userId: req.user.id });
+    if (r.status === 200) queuedSend.markDelivered(req.user.id, clientId);
     res.status(r.status).json(r.body);
   } catch (e) {
     logger.error('claude/send error: ' + e.message);
@@ -783,7 +794,7 @@ if (process.env.NODE_ENV === 'production') {
   
   // Prefer client/dist (fresh build) over public/ (legacy/copy)
   if (fs.existsSync(distPath) && fs.existsSync(path.join(distPath, 'index.html'))) {
-    app.use(express.static(distPath));
+    app.use(require('./static-ui')(distPath));
     app.get('*', (req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
