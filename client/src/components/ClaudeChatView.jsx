@@ -1632,7 +1632,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       const go = [];
       for (const m of outboxFor(terminalId).filter(x => x.state === 'waiting')) {
         // Timed out earlier, but it may have landed.
-        const c = await postMessage({ id: m.id, terminalId, text: m.text, check: true });
+        const c = await postMessage({ id: m.id, terminalId, check: true });
         if (!c.ok) return;
         if (c.delivered) { outboxRemove(m.id); continue; }
         if (!m.cleared) {

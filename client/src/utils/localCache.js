@@ -53,7 +53,12 @@ export function wipeCache() {
 // A save already on its way when the wipe happens must not bring data back.
 let wiped = 0;
 
-export const saveWorkspace = (data) => write(K_WORKSPACE, data);
+// Only what paints the list: a pane may also carry credentials (SFTP) or a
+// startup command, which have no business in the browser's storage.
+const slim = ({ id, terminalId, name, windowId, type, chatView }) => ({ id, terminalId, name, windowId, type, chatView });
+export const saveWorkspace = ({ panels, minimizedPanels, activePanel, windows, activeWindowId, lastActiveByWindow }) => write(K_WORKSPACE, {
+  panels: panels.map(slim), minimizedPanels: (minimizedPanels || []).map(slim), activePanel, windows, activeWindowId, lastActiveByWindow
+});
 /** The last workspace, without panes that never got a terminal. */
 export function cachedWorkspace() {
   const d = cachedUser() && read(K_WORKSPACE);
@@ -150,7 +155,9 @@ export async function postMessage({ id, terminalId, text, queued = false, check 
     const r = await fetch('/api/claude/send', {
       method: 'POST',
       headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ terminalId, text, clientId: id, ...(queued ? { queued: true } : {}), ...(check ? { check: true } : {}) }),
+      // A check never carries the text: a server that does not know about
+      // checks (an older one) would type it.
+      body: JSON.stringify(check ? { terminalId, clientId: id, check: true } : { terminalId, text, clientId: id, ...(queued ? { queued: true } : {}) }),
       signal: ctl.signal
     });
     const d = await r.json().catch(() => null);
