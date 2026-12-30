@@ -189,6 +189,7 @@ app.get('/api/diag/sockets', authenticateToken, (req, res) => {
       transport: s.conn && s.conn.transport ? s.conn.transport.name : null,
       ua: String(s.handshake.headers['user-agent'] || '').slice(0, 90),
       since: s.handshake.time,
+      app: !!(s.handshake.auth && s.handshake.auth.app),     // the Android app, not a browser
       keptUi: !!(s.handshake.auth && s.handshake.auth.sw),   // page opened from the device's copy
       watching: s.claudeWatching ? [...s.claudeWatching.keys()] : []
     });
@@ -847,7 +848,11 @@ require('./claude-status').init({ io, ttydManager, database });
 setInterval(() => require('./claude-activity').prune(), 60 * 60 * 1000);
 
 io.on('connection', (socket) => {
-  logger.info(`User ${socket.username} connected`);
+  // Where from and, below, why it ended: "ping timeout" is a page the phone
+  // froze, "transport close" a link that dropped.
+  const from = `${socket.handshake.auth.app ? 'app' : /Android|iPhone/.test(socket.handshake.headers['user-agent'] || '') ? 'navegador móvil' : 'navegador'} ${socket.id.slice(0, 6)}`;
+  const connectedAt = Date.now();
+  console.log(`[LINK] ${socket.username} connected (${from})`);
 
   // Send server version so client can detect updates after restart
   socket.emit('server-info', { version: require('../package.json').version });
@@ -1439,10 +1444,10 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('disconnect', () => {
+  socket.on('disconnect', (reason) => {
     for (const [terminalId, listener] of claudeListeners) claudeSessions.unwatch(terminalId, listener);
     claudeListeners.clear();
-    logger.info(`User ${socket.username} disconnected`);
+    console.log(`[LINK] ${socket.username} disconnected (${from}): ${reason}, after ${Math.round((Date.now() - connectedAt) / 1000)} s`);
   });
 });
 

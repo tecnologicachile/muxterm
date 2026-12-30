@@ -21,7 +21,8 @@ export const SocketProvider = ({ children }) => {
       const newSocket = io('/', {
         // `sw`: whether this page runs from the interface kept on the device
         // (GET /api/diag/sockets shows it; a WebView has no other way to tell).
-        auth: { token, sw: !!(navigator.serviceWorker && navigator.serviceWorker.controller) },
+        // `app`: inside the Android app, by its bridge; the browser's name is no proof.
+        auth: { token, sw: !!(navigator.serviceWorker && navigator.serviceWorker.controller), app: !!window.muxtermNative },
         // Keep polling as a fallback: on flaky mobile networks a websocket can
         // be slow to re-establish; polling connects fast and upgrades after.
         transports: ['websocket', 'polling'],
