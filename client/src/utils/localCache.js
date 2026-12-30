@@ -46,7 +46,7 @@ export function rememberUser(user) {
 }
 
 export function wipeCache() {
-  for (const k of [K_USER, K_WORKSPACE, K_CLAUDE, K_OUTBOX]) { try { localStorage.removeItem(k); } catch (e) {} }
+  for (const k of [K_USER, K_WORKSPACE, K_CLAUDE, K_OUTBOX, 'muxterm-pane-used']) { try { localStorage.removeItem(k); } catch (e) {} }
   wiped++;
   run('readwrite', (s) => { s.clear(); }).catch(() => {});
 }
@@ -55,7 +55,7 @@ let wiped = 0;
 
 // Only what paints the list: a pane may also carry credentials (SFTP) or a
 // startup command, which have no business in the browser's storage.
-const slim = ({ id, terminalId, name, windowId, type, chatView }) => ({ id, terminalId, name, windowId, type, chatView });
+const slim = ({ id, terminalId, name, windowId, type, chatView, usedAt }) => ({ id, terminalId, name, windowId, type, chatView, usedAt });
 export const saveWorkspace = ({ panels, minimizedPanels, activePanel, windows, activeWindowId, lastActiveByWindow }) => write(K_WORKSPACE, {
   panels: panels.map(slim), minimizedPanels: (minimizedPanels || []).map(slim), activePanel, windows, activeWindowId, lastActiveByWindow
 });

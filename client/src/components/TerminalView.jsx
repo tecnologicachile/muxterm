@@ -42,6 +42,7 @@ import { useSocket } from '../utils/SocketContext';
 import { v4 as uuidv4 } from 'uuid';
 import logger from '../utils/logger';
 import { cachedWorkspace, saveWorkspace } from '../utils/localCache';
+import { markUsed, usedAt, splitMinimized } from '../utils/recentPanes';
 
 function TerminalView() {
   const navigate = useNavigate();
@@ -613,6 +614,24 @@ function TerminalView() {
 
   const activePanelRef = useRef(activePanel);
   useEffect(() => { activePanelRef.current = activePanel; }, [activePanel]);
+
+  // When you last used each pane, for the minimized ones offered first. A
+  // pane you only pass through (cleaning up one after another) is not used.
+  useEffect(() => {
+    if (!activePanel || !docVisible) return;
+    const dwell = setTimeout(() => markUsed(activePanel), 3000);
+    const t = setInterval(() => {
+      if (Date.now() - (window.__muxtermLastTouch || 0) < 15000) markUsed(activePanel);
+    }, 15000);
+    return () => { clearTimeout(dwell); clearInterval(t); };
+  }, [activePanel, docVisible]);
+  // Claude finished something you have not seen there, or waits for you.
+  const needsYou = (p) => !!(p.terminalId && (unseen[p.terminalId] || (claudeStatus[p.terminalId] || {}).waiting));
+  const paneWhere = (p) => (windows.length > 1 ? (windows.find(w => w.id === (p.windowId || 'w1')) || {}).name || '' : '');
+  const recentLine = (p) => [
+    p.terminalId && (claudeStatus[p.terminalId] || {}).waiting ? 'espera tu respuesta' : needsYou(p) ? 'terminó' : '',
+    p.usedAt ? fmtIdle((Date.now() - p.usedAt) / 1000) : '', paneWhere(p)
+  ].filter(Boolean).join(' · ');
 
   // Load workspace on mount
   useEffect(() => {
@@ -1296,7 +1315,7 @@ function TerminalView() {
     if (panel) {
       // Agregar a minimizados (prevenir duplicados)
       setMinimizedPanels(prev =>
-        prev.some(p => p.id === panelId) ? prev : [...prev, panel]
+        prev.some(p => p.id === panelId) ? prev : [...prev, { ...panel, usedAt: usedAt(panel) || undefined }]
       );
 
       // Remover de paneles activos
@@ -1840,11 +1859,14 @@ function TerminalView() {
           const wid = p.windowId || 'w1';
           return windows.some(w => w.id === wid) ? wid : activeWindowId;
         };
+        const { recent, rest } = splitMinimized(minimizedPanels, needsYou);
+        const recents = f ? [] : recent;   // filtering looks through all of them alike
+        const others = f ? [...recent, ...rest] : rest;
         // The current window first, the rest in tab order.
         const ordered = [...windows.filter(w => w.id === activeWindowId), ...windows.filter(w => w.id !== activeWindowId)];
         const groups = ordered.map(win => {
           const all = panels.filter(p => winOf(p) === win.id);
-          const allMin = minimizedPanels.filter(p => winOf(p) === win.id);
+          const allMin = others.filter(p => winOf(p) === win.id);
           return { win, active: all.filter(match), minimized: allMin.filter(match), total: all.length + allMin.length };
         }).filter(g => g.active.length + g.minimized.length > 0);
         const showHeaders = windows.length > 1;
@@ -1855,7 +1877,7 @@ function TerminalView() {
           return null;
         };
         const icon = (p) => p.type === 'rdp' || p.type === 'vnc' ? '🖥️' : p.type === 'sftp' ? '📁' : '⬛';
-        const row = (panel, minimized) => {
+        const row = (panel, minimized, line) => {
           const isActive = !minimized && panel.id === activePanel;
           const dot = dotFor(panel);
           return (
@@ -1870,15 +1892,15 @@ function TerminalView() {
                 close();
               }}
               style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 16px 8px ' + (showHeaders ? 24 : 16) + 'px',
-                opacity: minimized ? 0.6 : 1,
+                opacity: minimized && !line ? 0.6 : 1,
                 backgroundColor: isActive ? 'rgba(0,255,0,0.08)' : 'transparent',
                 borderLeft: isActive ? '3px solid #00ff00' : '3px solid transparent' }}>
               <span style={{ fontSize: 16 }}>{icon(panel)}</span>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13, color: isActive ? '#00ff00' : minimized ? '#888' : '#ccc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{panel.name || 'Terminal'}</div>
+                <div style={{ fontSize: 13, color: isActive ? '#00ff00' : minimized && !line ? '#888' : '#ccc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{panel.name || 'Terminal'}</div>
                 <div style={{ fontSize: 10, color: '#555' }}>
-                  {(panel.type || 'local') === 'local' ? 'TERMINAL' : (panel.type || '').toUpperCase()}
-                  {minimized ? ' · minimizado' : ''}
+                  {line ? <span style={{ color: needsYou(panel) ? '#ffa726' : '#888' }}>{line}</span> : (panel.type || 'local') === 'local' ? 'TERMINAL' : (panel.type || '').toUpperCase()}
+                  {minimized && !line ? ' · minimizado' : ''}
                 </div>
               </div>
               {dot ? <span style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: dot, flexShrink: 0 }} /> : null}
@@ -1911,7 +1933,13 @@ function TerminalView() {
                   }}
                 />
               </div>
-              {groups.length === 0 ? (
+              {recents.length > 0 ? (
+                <div data-recents style={{ marginBottom: 4 }}>
+                  <div style={{ padding: '4px 16px', fontSize: 11, textTransform: 'uppercase', letterSpacing: 1, color: '#888' }}>Minimizados recientes</div>
+                  {recents.map(p => row(p, true, recentLine(p) || 'minimizado'))}
+                </div>
+              ) : null}
+              {groups.length === 0 && recents.length === 0 ? (
                 <div style={{ padding: '12px 16px', fontSize: 12, color: '#555', textAlign: 'center' }}>Nada coincide con «{mobileFilter}»</div>
               ) : groups.map(g => {
                 const isWinActive = g.win.id === activeWindowId;
@@ -1955,6 +1983,7 @@ function TerminalView() {
           if (match) return (match[1][0] || 'W').toUpperCase() + match[2];
           return w.name.slice(0, 2).toUpperCase();
         };
+        const minSplit = splitMinimized(minimizedPanels, needsYou);
         const allPanels = [
           ...panels.map((p, i) => ({
             ...p, status: 'active',
@@ -1963,7 +1992,7 @@ function TerminalView() {
             windowFullName: winName(p.windowId),
             usage: usage.terminals[p.terminalId] || null
           })),
-          ...minimizedPanels.map(p => ({
+          ...[...minSplit.recent, ...minSplit.rest].map(p => ({
             ...p, status: 'minimized',
             displayName: p.name || 'Terminal',
             windowShort: winShort(p.windowId),
@@ -1984,7 +2013,10 @@ function TerminalView() {
           ? `${fmtIdle(p.usage.idleSec)} · ${fmtMB(p.usage.rssMB)}`
           : null;
         const filteredActive = filtered.filter(p => p.status === 'active');
-        const filteredMinimized = filtered.filter(p => p.status === 'minimized');
+        // On top only in the plain list: a filter looks through all alike.
+        const recentIds = new Set(sidebarFilter || sidebarIdleOnly ? [] : minSplit.recent.map(p => p.id));
+        const sidebarRecents = filtered.filter(p => p.status === 'minimized' && recentIds.has(p.id));
+        const filteredMinimized = filtered.filter(p => p.status === 'minimized' && !recentIds.has(p.id));
 
         return (
           <>
@@ -2188,6 +2220,39 @@ function TerminalView() {
                   '&::-webkit-scrollbar': { width: '3px' },
                   '&::-webkit-scrollbar-thumb': { backgroundColor: '#444', borderRadius: '3px' }
                 }}>
+                  {sidebarRecents.length > 0 && (
+                    <Box data-recents sx={{ pb: '6px', mb: '4px', borderBottom: '1px solid #262626' }}>
+                      <Typography variant="caption" sx={{ display: 'block', px: '10px', pt: '4px', pb: '2px', color: '#777', fontSize: '9px', textTransform: 'uppercase', letterSpacing: '1px' }}>
+                        Minimizados recientes
+                      </Typography>
+                      {sidebarRecents.map(panel => (
+                        <Box
+                          key={`sidebar-recent-${panel.id}`}
+                          onClick={() => { handleRestorePanel(minimizedPanels.find(p => p.id === panel.id)); setSidebarOpen(false); setSidebarFilter(''); }}
+                          sx={{
+                            display: 'flex', alignItems: 'center', gap: '8px', padding: '5px 12px', cursor: 'pointer',
+                            '&:hover': { backgroundColor: 'rgba(255,255,255,0.06)', '& .sidebar-minimize': { opacity: 1 } }
+                          }}
+                        >
+                          <DotIcon sx={{ fontSize: 7, color: needsYou(panel) ? '#ffa726' : '#666' }} />
+                          <Typography variant="caption" sx={{ flex: 1, minWidth: 0, fontSize: '11.5px', color: '#ccc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={panel.displayName}>
+                            {panel.displayName}
+                            <Box component="span" sx={{ display: 'block', fontSize: '9px', color: needsYou(panel) ? '#ffa726' : '#777', lineHeight: 1.2, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {recentLine(panel)}
+                            </Box>
+                          </Typography>
+                          <RestoreIcon sx={{ fontSize: 10, color: '#777' }} />
+                          <IconButton
+                            className="sidebar-minimize" size="small" title="Cerrar terminal"
+                            onClick={(e) => { e.stopPropagation(); if (confirmClose(panel)) closeMinimizedPanel(panel); }}
+                            sx={{ opacity: 0, padding: '2px', color: '#666', transition: 'opacity 0.1s', '&:hover': { color: '#ff6b6b' } }}
+                          >
+                            <CloseIcon sx={{ fontSize: 12 }} />
+                          </IconButton>
+                        </Box>
+                      ))}
+                    </Box>
+                  )}
                   {/* Actives — grouped by window */}
                   {(() => {
                     // Group panels by window
