@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { saveFile } from '../utils/saveFile';
 import {
   Dialog, DialogTitle, DialogContent, DialogActions, Button, IconButton,
   Box, Typography, TextField, CircularProgress, Breadcrumbs, Link, LinearProgress
@@ -198,13 +199,10 @@ function LocalFileBrowser({ open, onClose, terminalId, mode = 'local', sshConnec
       : `?path=${encodeURIComponent(file.path)}`;
     fetch(`${apiBase}/download${qs}`, {
       headers: { Authorization: `Bearer ${getToken()}` }
-    }).then(r => r.blob()).then(blob => {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = file.name;
-      a.click();
-      URL.revokeObjectURL(a.href);
-    });
+    }).then(r => {
+      if (!r.ok) throw new Error(`No se pudo descargar "${file.name}"`);
+      return r.blob();
+    }).then(blob => saveFile(blob, file.name)).catch(e => alert(e.message));
   };
 
   const deleteFile = async (file) => {

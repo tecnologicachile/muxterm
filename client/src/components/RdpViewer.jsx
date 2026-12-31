@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { saveFile } from '../utils/saveFile';
 import Guacamole from 'guacamole-common-js';
 import { useSocket } from '../utils/SocketContext';
 import logger from '../utils/logger';
@@ -478,13 +479,7 @@ function RdpViewer({ rdpConnectionId, vncConnectionId, connectionType = 'rdp', i
       client.onfile = (stream, mimetype, filename) => {
         const reader = new Guacamole.BlobReader(stream, mimetype);
         reader.onend = () => {
-          const blob = reader.getBlob();
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = filename;
-          a.click();
-          URL.revokeObjectURL(url);
+          saveFile(reader.getBlob(), filename).catch(e => alert(e.message));
         };
         stream.sendAck('OK', 0x0000);
       };

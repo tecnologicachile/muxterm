@@ -38,6 +38,8 @@ public class MainActivity extends Activity {
     private static final int REQ_PERMS = 7;
 
     private AwakeWebView web;
+    private Downloads files;
+    private android.net.Uri home;
     private TextView fallback;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
@@ -73,9 +75,25 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);          // the page keeps its token in localStorage
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        // A link asking for a new tab goes through onCreateWindow; without
+        // this it loads over muxterm.
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(false);
+        files = new Downloads(this);
+        // The only downloads that get here are plain links to muxterm (the APK,
+        // the CA): the browser knows what to do with them.
+        web.setDownloadListener(new android.webkit.DownloadListener() {
+            @Override public void onDownloadStart(String url, String ua, String cd, String mime, long len) { openOutside(url); }
+        });
         web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, android.webkit.WebResourceRequest r) {
+                if (!r.isForMainFrame() || isHome(r.getUrl())) return false;
+                openOutside(r.getUrl().toString());
+                return true;
+            }
             @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap favicon) {
                 fallback.setVisibility(android.view.View.GONE);
+                files.abortAll();
             }
             @Override public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
                 if (failingUrl != null && failingUrl.equals(v.getUrl())) showFallback(desc);
@@ -86,6 +104,31 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView v, boolean dialog, boolean userGesture, android.os.Message result) {
+                if (!userGesture) return false;
+                // The address is only known once something tries to load it:
+                // a throwaway view catches it and the phone's browser opens it.
+                final WebView probe = new WebView(MainActivity.this);
+                probe.setWebViewClient(new WebViewClient() {
+                    private boolean done = false;
+                    private void go(String url) {
+                        if (done || url == null || url.startsWith("about:")) return;
+                        done = true;
+                        probe.stopLoading();
+                        openOutside(url);
+                        ui.post(new Runnable() { @Override public void run() { probe.destroy(); } });
+                    }
+                    @Override public boolean shouldOverrideUrlLoading(WebView w, android.webkit.WebResourceRequest r) {
+                        go(r.getUrl().toString());
+                        return true;
+                    }
+                    @Override public void onPageStarted(WebView w, String url, android.graphics.Bitmap icon) { go(url); }
+                });
+                ((WebView.WebViewTransport) result.obj).setWebView(probe);
+                result.sendToTarget();
+                return true;
+            }
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
                 // Grant on the spot — deferring it is one of the ways the page
@@ -104,6 +147,7 @@ public class MainActivity extends Activity {
             url = getIntent().getData().toString();
             p.edit().putString("url", url).apply();
         }
+        home = android.net.Uri.parse(url);
         web.loadUrl(url);
 
         askPermissionsThenStart();
@@ -195,6 +239,24 @@ public class MainActivity extends Activity {
         tellPage(false);
     }
 
+    /** muxterm itself. Nothing else loads in here: it would get the bridge. */
+    private boolean isHome(android.net.Uri u) {
+        return home != null && "https".equals(u.getScheme())
+                && u.getAuthority() != null && u.getAuthority().equalsIgnoreCase(home.getAuthority());
+    }
+
+    private void openOutside(String url) {
+        android.net.Uri u = android.net.Uri.parse(url);
+        String sc = u.getScheme() == null ? "" : u.getScheme().toLowerCase(java.util.Locale.ROOT);
+        if (!sc.equals("http") && !sc.equals("https") && !sc.equals("mailto") && !sc.equals("tel")) return;
+        try {
+            startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, u)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception e) {
+            android.widget.Toast.makeText(this, "No hay una app para abrir este enlace", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void showFallback(String why) {
         fallback.setText("No se pudo cargar muxterm" + (why == null || why.isEmpty() ? "" : ": " + why) + "\n\nToca para reintentar");
         fallback.setVisibility(android.view.View.VISIBLE);
@@ -250,6 +312,16 @@ public class MainActivity extends Activity {
                         .setAction(HandsFreeService.ACTION_PENDING));
             } catch (Exception ignored) { }
         }
+
+        /** A file from the page, in base64 pieces. See Downloads. */
+        @JavascriptInterface
+        public String saveBegin(String name, String mime) { return files.begin(name, mime); }
+        @JavascriptInterface
+        public boolean saveChunk(String id, String b64) { return files.chunk(id, b64); }
+        @JavascriptInterface
+        public boolean saveEnd(String id, boolean open) { return files.end(id, open); }
+        @JavascriptInterface
+        public void saveAbort(String id) { files.abort(id); }
 
         @JavascriptInterface
         public void setContext(String token, String terminalId, String origin) {

@@ -1,3 +1,5 @@
+import { saveFile, appSavesFiles, appTooOld, OLD_APP } from './saveFile';
+
 // File paths Claude mentions ("Armé el PDF: /tmp/…/Factura 1344.pdf") are
 // clickable in the terminal and in the conversation view: a PDF, an image or
 // a text file opens in a new tab, anything else downloads. The file is read
@@ -153,7 +155,7 @@ export async function wrappedPaths(rowAt, y, lastRow) {
 const VIEW_AS_IS = /\.(pdf|png|jpe?g|gif|webp|bmp)$/i;
 const VIEW_AS_TEXT = /\.(txt|md|log|csv|tsv|json|ya?ml|xml|ini|conf|env|sh|js|jsx|ts|tsx|py|php|sql|css)$/i;
 
-function note(text) {
+function note(text, calm = false) {
   try {
     const el = document.createElement('div');
     el.textContent = text;
@@ -162,15 +164,23 @@ function note(text) {
       background: '#3a1f1f', color: '#ffb4b4', border: '1px solid #7a3a3a', borderRadius: '6px',
       padding: '8px 14px', font: '13px system-ui, sans-serif', boxShadow: '0 4px 16px rgba(0,0,0,.5)'
     });
+    if (calm) Object.assign(el.style, { background: '#1f2a3a', color: '#cfe3ff', border: '1px solid #3a567a' });
     document.body.appendChild(el);
-    setTimeout(() => el.remove(), 3500);
-  } catch (e) { /* nowhere to show it */ }
+    const gone = () => el.remove();
+    if (!calm) setTimeout(gone, 3500);
+    return gone;
+  } catch (e) { return () => {}; /* nowhere to show it */ }
 }
 
 export async function openPath(p) {
   const asIs = VIEW_AS_IS.test(p), asText = VIEW_AS_TEXT.test(p);
-  // Opened now, inside the click, or the popup blocker eats it.
-  const win = (asIs || asText) ? window.open('', '_blank') : null;
+  if (appTooOld()) { note(OLD_APP); return; }
+  // Opened now, inside the click, or the popup blocker eats it. Not in the
+  // app: there it is saved and the phone's own viewer shows it.
+  const win = (asIs || asText) && !appSavesFiles() ? window.open('', '_blank') : null;
+  // The app has no download bar: a big file would look like a dead link.
+  let gone = () => {};
+  const slow = appSavesFiles() && setTimeout(() => { gone = note('Descargando…', true); }, 600);
   try {
     const r = await fetch(`/api/localfs/download?path=${encodeURIComponent(p)}`, {
       headers: { Authorization: `Bearer ${token()}` }
@@ -178,20 +188,18 @@ export async function openPath(p) {
     if (!r.ok) throw new Error(r.status === 404 ? 'El archivo ya no existe' : 'No se pudo abrir el archivo');
     let blob = await r.blob();
     if (asText) blob = new Blob([blob], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
     if (win) {
+      const url = URL.createObjectURL(blob);
       win.location.href = url;
+      setTimeout(() => URL.revokeObjectURL(url), 120000);
     } else {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = p.split('/').pop();
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await saveFile(blob, p.split('/').pop(), { open: asIs || asText });
     }
-    setTimeout(() => URL.revokeObjectURL(url), 120000);
   } catch (e) {
     if (win) win.close();
     note(e.message || 'No se pudo abrir el archivo');
+  } finally {
+    clearTimeout(slow);
+    gone();
   }
 }

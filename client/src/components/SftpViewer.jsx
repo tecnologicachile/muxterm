@@ -1,4 +1,5 @@
 import React, { useState, useRef, useCallback } from 'react';
+import { saveFile } from '../utils/saveFile';
 import { uploadFile, formatBytes } from '../utils/upload';
 
 function SftpViewer({ sftpConfig, panelId, initialPath, onPathChange }) {
@@ -145,13 +146,8 @@ function SftpViewer({ sftpConfig, panelId, initialPath, onPathChange }) {
       const res = await fetch(`/api/sftp/download?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(file.id)}`, {
         headers: { 'Authorization': `Bearer ${getToken()}` }
       });
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = file.name;
-      a.click();
-      URL.revokeObjectURL(url);
+      if (!res.ok) throw new Error(`No se pudo descargar "${file.name}"`);
+      await saveFile(await res.blob(), file.name);
     } catch (e) {
       setError(e.message);
     }
