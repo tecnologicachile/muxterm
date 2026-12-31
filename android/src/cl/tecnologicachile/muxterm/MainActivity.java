@@ -31,10 +31,13 @@ import java.util.List;
  */
 public class MainActivity extends Activity {
 
-    private static final String DEFAULT_URL = "https://muxterm-gquiero:3002/workspace";
+    // The full name: the short one needs the VPN's search domain, which the
+    // WebView does not always apply (ERR_NAME_NOT_RESOLVED while the rest of
+    // the phone resolves it).
+    private static final String DEFAULT_URL = "https://muxterm-gquiero.tecnologicachile.local:3002/workspace";
     private static final int REQ_PERMS = 7;
 
-    private WebView web;
+    private AwakeWebView web;
     private TextView fallback;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
@@ -60,7 +63,7 @@ public class MainActivity extends Activity {
         });
         root.addView(fallback);
 
-        web = new WebView(this);
+        web = new AwakeWebView(this);
         root.addView(web, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
@@ -141,6 +144,57 @@ public class MainActivity extends Activity {
         }
     };
 
+    /** How long the page is kept running once out of sight. */
+    private static final long AWAKE_MS = 60 * 60 * 1000L;
+
+    /**
+     * A WebView that does not hear its window went away.
+     *
+     * The engine freezes a hidden page after a minute, whatever this process
+     * does: it stops answering muxterm, which drops it, and coming back means
+     * connecting again. Not told, it keeps running. The page is told instead
+     * (tellPage), since it does act on being hidden: which device sizes a
+     * terminal, what counts as seen.
+     */
+    private static final class AwakeWebView extends WebView {
+        private boolean hiddenFromIt = false;
+        AwakeWebView(android.content.Context c) { super(c); }
+        @Override protected void onWindowVisibilityChanged(int v) {
+            hiddenFromIt = v != VISIBLE;
+            if (v == VISIBLE) super.onWindowVisibilityChanged(v);
+        }
+        /** Long enough out of sight: let it sleep. */
+        void rest() { if (hiddenFromIt) super.onWindowVisibilityChanged(GONE); }
+    }
+
+    private final Runnable rest = new Runnable() {
+        @Override public void run() { if (web != null) web.rest(); }
+    };
+
+    private void tellPage(boolean hidden) {
+        if (web == null) return;
+        web.evaluateJavascript("(function(h){var d=document;"
+                + "if(h){Object.defineProperty(d,'visibilityState',{configurable:true,get:function(){return 'hidden'}});"
+                + "Object.defineProperty(d,'hidden',{configurable:true,get:function(){return true}});}"
+                + "else{delete d.visibilityState;delete d.hidden;}"
+                + "d.dispatchEvent(new Event('visibilitychange'));})(" + hidden + ")", null);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        tellPage(true);
+        ui.removeCallbacks(rest);
+        ui.postDelayed(rest, AWAKE_MS);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        ui.removeCallbacks(rest);
+        tellPage(false);
+    }
+
     private void showFallback(String why) {
         fallback.setText("No se pudo cargar muxterm" + (why == null || why.isEmpty() ? "" : ": " + why) + "\n\nToca para reintentar");
         fallback.setVisibility(android.view.View.VISIBLE);
@@ -215,6 +269,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         ui.removeCallbacks(refresh);
+        ui.removeCallbacks(rest);
         // The service outlives the activity on purpose: closing the screen
         // must not end hands-free. "Detener" in the notification does that.
         super.onDestroy();

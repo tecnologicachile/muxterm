@@ -2020,13 +2020,13 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     const OUTAGE_MS = 5000;
     let showTimer = null, slowTimer = null, lostAt = 0;
     const clearTimers = () => { clearTimeout(showTimer); clearTimeout(slowTimer); };
-    const syncing = (slowMs = 8000) => {
+    const syncing = (slowMs = 8000, showMs = 400) => {
       clearTimers();
-      showTimer = setTimeout(() => setLink(l => (l === 'ok' || l === 'quiet' ? 'sync' : l)), 400);
+      showTimer = setTimeout(() => setLink(l => (l === 'ok' || l === 'quiet' ? 'sync' : l)), showMs);
       // Not while hidden: it would be the first thing seen on coming back.
       slowTimer = setTimeout(() => { if (document.visibilityState !== 'hidden') setLink('down'); }, slowMs);
     };
-    const subscribe = () => { freshRef.current = false; shownRef.current = false; syncing(); if (socket.connected) socket.emit('claude-watch', { terminalId }); };
+    const subscribe = (showMs) => { freshRef.current = false; shownRef.current = false; syncing(8000, showMs); if (socket.connected) socket.emit('claude-watch', { terminalId }); };
     const onDown = () => { keepThread(); freshRef.current = false; shownRef.current = false;
       if (!lostAt) lostAt = Date.now();
       // Set at once, though not shown: the composer queues from here on.
@@ -2052,18 +2052,27 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       // A desktop tab is not frozen in the background; only a phone needs it.
       if (away < 5000 || !onPhone()) return;
       socket.emit('claude-unwatch', { terminalId });
-      subscribe();
+      // The composer queues until the history lands, and has to know.
+      setLink(l => (l === 'ok' ? 'quiet' : l));
+      subscribe(Date.now() - heardAt < 30000 ? 3000 : 400);
     };
     linkReadyRef.current = () => { clearTimers(); lostAt = 0; setLink('ok'); };
     socket.on('claude-events', onEvents);
-    socket.on('connect', subscribe);
+    const onConnect = () => subscribe();
+    // The server pings every 25 s: heard lately, the page kept running and the
+    // link is good, so asking again is a formality and goes unannounced.
+    let heardAt = 0;
+    const onPing = () => { heardAt = Date.now(); };
+    socket.on('connect', onConnect);
+    socket.io.on('ping', onPing);
     socket.on('disconnect', onDown);
     document.addEventListener('visibilitychange', onVisible);
     subscribe();
     return () => {
       clearTimers();
       socket.off('claude-events', onEvents);
-      socket.off('connect', subscribe);
+      socket.off('connect', onConnect);
+      socket.io.off('ping', onPing);
       socket.off('disconnect', onDown);
       document.removeEventListener('visibilitychange', onVisible);
       socket.emit('claude-unwatch', { terminalId });
