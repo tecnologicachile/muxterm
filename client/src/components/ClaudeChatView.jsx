@@ -1417,7 +1417,8 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
   // button sends it Escape, which is how the terminal interrupts it.
   const [working, setWorking] = useState(false);
   // The link to the server as the thread sees it: 'ok', 'sync' (waiting for a
-  // fresh history) or 'down' (disconnected, or the history is slow to come).
+  // fresh history) or 'down' (disconnected for a while, or the history is slow
+  // to come). 'quiet' is a link just lost, before there is anything to say.
   const [link, setLink] = useState('ok');
   const linkReadyRef = useRef(() => {});
   // Messages you typed that Claude has not taken yet (the "❯" lines under
@@ -2013,15 +2014,25 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     // it has to say so: it looked current while it was seconds stale.
     // Shown only past 400 ms: a history that lands at once needs no notice,
     // and dimming for it would flicker.
-    let showTimer = null, slowTimer = null;
+    // A phone cuts the link each time you leave the app and has it back in a
+    // second or two: that is an update, not an outage. `lostAt` is since when
+    // you have been looking at a lost link; only past OUTAGE_MS is it said.
+    const OUTAGE_MS = 5000;
+    let showTimer = null, slowTimer = null, lostAt = 0;
     const clearTimers = () => { clearTimeout(showTimer); clearTimeout(slowTimer); };
-    const syncing = () => {
+    const syncing = (slowMs = 8000) => {
       clearTimers();
-      showTimer = setTimeout(() => setLink(l => (l === 'ok' ? 'sync' : l)), 400);
-      slowTimer = setTimeout(() => setLink('down'), 8000);
+      showTimer = setTimeout(() => setLink(l => (l === 'ok' || l === 'quiet' ? 'sync' : l)), 400);
+      // Not while hidden: it would be the first thing seen on coming back.
+      slowTimer = setTimeout(() => { if (document.visibilityState !== 'hidden') setLink('down'); }, slowMs);
     };
     const subscribe = () => { freshRef.current = false; shownRef.current = false; syncing(); if (socket.connected) socket.emit('claude-watch', { terminalId }); };
-    const onDown = () => { keepThread(); freshRef.current = false; shownRef.current = false; clearTimers(); setLink('down'); };
+    const onDown = () => { keepThread(); freshRef.current = false; shownRef.current = false;
+      if (!lostAt) lostAt = Date.now();
+      // Set at once, though not shown: the composer queues from here on.
+      setLink(l => (l === 'ok' ? 'quiet' : l));
+      syncing(Math.max(0, lostAt + OUTAGE_MS - Date.now()));
+    };
     // Back from the screen off, the socket can be dead without knowing it yet,
     // and a live one that is already watching gets no new history. Asking
     // again (unwatch, then watch) brings one either way, and the notice stays
@@ -2031,12 +2042,19 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
       const away = hiddenAt ? Date.now() - hiddenAt : 0;
       hiddenAt = 0;
+      // The wait counts from now, not from when it was lost behind your back.
+      if (!socket.connected) {
+        lostAt = Date.now();
+        setLink(l => (l === 'down' ? 'sync' : l));
+        syncing(OUTAGE_MS);
+        return;   // the reconnection asks for the history
+      }
       // A desktop tab is not frozen in the background; only a phone needs it.
       if (away < 5000 || !onPhone()) return;
       socket.emit('claude-unwatch', { terminalId });
       subscribe();
     };
-    linkReadyRef.current = () => { clearTimers(); setLink('ok'); };
+    linkReadyRef.current = () => { clearTimers(); lostAt = 0; setLink('ok'); };
     socket.on('claude-events', onEvents);
     socket.on('connect', subscribe);
     socket.on('disconnect', onDown);
@@ -2666,7 +2684,7 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
           )}
         </Box>
       )}
-      {link !== 'ok' && events.length > 0 && (
+      {(link === 'sync' || link === 'down') && events.length > 0 && (
         // Only over a thread already on screen: that is the one that can pass
         // for current when it is not. A first load has its own placeholder.
         <Box sx={{
