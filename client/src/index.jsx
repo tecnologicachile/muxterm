@@ -5,6 +5,9 @@ import { ThemeProvider, createTheme } from '@mui/material/styles';
 import CssBaseline from '@mui/material/CssBaseline';
 import App from './App';
 import './styles/global.css';
+import { startCalmMotion } from './utils/calmMotion';
+
+startCalmMotion();
 
 const darkTheme = createTheme({
   palette: {
