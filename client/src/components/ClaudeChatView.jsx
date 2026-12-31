@@ -2020,13 +2020,13 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     const OUTAGE_MS = 5000;
     let showTimer = null, slowTimer = null, lostAt = 0;
     const clearTimers = () => { clearTimeout(showTimer); clearTimeout(slowTimer); };
-    const syncing = (slowMs = 8000, showMs = 400) => {
+    const syncing = (slowMs = 8000) => {
       clearTimers();
-      showTimer = setTimeout(() => setLink(l => (l === 'ok' || l === 'quiet' ? 'sync' : l)), showMs);
+      showTimer = setTimeout(() => setLink(l => (l === 'ok' || l === 'quiet' ? 'sync' : l)), 400);
       // Not while hidden: it would be the first thing seen on coming back.
       slowTimer = setTimeout(() => { if (document.visibilityState !== 'hidden') setLink('down'); }, slowMs);
     };
-    const subscribe = (showMs) => { freshRef.current = false; shownRef.current = false; syncing(8000, showMs); if (socket.connected) socket.emit('claude-watch', { terminalId }); };
+    const subscribe = () => { freshRef.current = false; shownRef.current = false; syncing(); if (socket.connected) socket.emit('claude-watch', { terminalId }); };
     const onDown = () => { keepThread(); freshRef.current = false; shownRef.current = false;
       if (!lostAt) lostAt = Date.now();
       // Set at once, though not shown: the composer queues from here on.
@@ -2039,7 +2039,8 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     // up until it lands.
     let hiddenAt = 0;
     const onVisible = () => {
-      if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+      if (document.visibilityState === 'hidden') { hiddenAt = tickAt = Date.now(); slept = false; return; }
+      noteTick();
       const away = hiddenAt ? Date.now() - hiddenAt : 0;
       hiddenAt = 0;
       // The wait counts from now, not from when it was lost behind your back.
@@ -2051,17 +2052,30 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
       }
       // A desktop tab is not frozen in the background; only a phone needs it.
       if (away < 5000 || !onPhone()) return;
-      socket.emit('claude-unwatch', { terminalId });
-      // The composer queues until the history lands, and has to know.
-      setLink(l => (l === 'ok' ? 'quiet' : l));
-      subscribe(Date.now() - heardAt < 30000 ? 3000 : 400);
+      const again = () => {
+        socket.emit('claude-unwatch', { terminalId });
+        // The composer queues until the history lands, and has to know.
+        setLink(l => (l === 'ok' ? 'quiet' : l));
+        subscribe();
+      };
+      // It never stopped listening (the Android app keeps it awake): nothing
+      // was missed, and half a megabyte of history again would only show a
+      // notice. A question any server answers proves the link; no answer, ask.
+      if (!slept && freshRef.current && Date.now() - heardAt < 30000) {
+        socket.timeout(4000).emit('claude-older', {}, (err) => { if (err && live && socket.connected) again(); });
+        return;
+      }
+      again();
     };
+    // A frozen or throttled page misses its ticks.
+    let live = true, slept = false, tickAt = Date.now();
+    const noteTick = () => { const now = Date.now(); if (now - tickAt > 15000) slept = true; tickAt = now; };
+    const ticker = setInterval(noteTick, 5000);
     linkReadyRef.current = () => { clearTimers(); lostAt = 0; setLink('ok'); };
     socket.on('claude-events', onEvents);
-    const onConnect = () => subscribe();
-    // The server pings every 25 s: heard lately, the page kept running and the
-    // link is good, so asking again is a formality and goes unannounced.
-    let heardAt = 0;
+    // The server pings every 25 s.
+    let heardAt = socket.connected ? Date.now() : 0;
+    const onConnect = () => { heardAt = Date.now(); subscribe(); };
     const onPing = () => { heardAt = Date.now(); };
     socket.on('connect', onConnect);
     socket.io.on('ping', onPing);
@@ -2069,6 +2083,8 @@ export default function ClaudeChatView({ terminalId, panelId, panelName, voiceNa
     document.addEventListener('visibilitychange', onVisible);
     subscribe();
     return () => {
+      live = false;
+      clearInterval(ticker);
       clearTimers();
       socket.off('claude-events', onEvents);
       socket.off('connect', onConnect);
