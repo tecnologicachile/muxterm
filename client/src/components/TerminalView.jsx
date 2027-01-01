@@ -42,6 +42,7 @@ import { useSocket } from '../utils/SocketContext';
 import { v4 as uuidv4 } from 'uuid';
 import logger from '../utils/logger';
 import { cachedWorkspace, saveWorkspace } from '../utils/localCache';
+import { mergeWorkspace, shared, flat } from '../utils/workspaceMerge';
 import { markUsed, usedAt, splitMinimized } from '../utils/recentPanes';
 
 function TerminalView() {
@@ -633,15 +634,89 @@ function TerminalView() {
     p.usedAt ? fmtIdle((Date.now() - p.usedAt) / 1000) : '', paneWhere(p)
   ].filter(Boolean).join(' · ');
 
+  // Where this device stands with the saved workspace: the version it last
+  // got (`base`, `seen`), one on its way in, and panes another device is
+  // still creating (`held`: not shown, but not missing either).
+  const syncRef = useRef({ base: null, seen: null, incoming: null, held: [], applied: null, timer: null, receive: null });
+  const liveRef = useRef({});
+  liveRef.current = { panels, minimizedPanels, windows, activePanel, activeWindowId };
+  const [resend, setResend] = useState(0);
+
   // Load workspace on mount
   useEffect(() => {
     if (!socket) return;
 
     let workspaceReceived = false;
+    const sync = syncRef.current;
+
+    // What another device changed, or what changed while this one was away.
+    // Only what it changed: this device keeps its own edits, the pane it is
+    // on and how it shows each one.
+    const merge = () => {
+      const here = liveRef.current;
+      const mine = new Map(flat(here).map(p => [p.id, p]));
+      const out = mergeWorkspace(sync.base, { ...here, panels: [...here.panels, ...sync.held] }, sync.incoming);
+      const held = [];
+      const settle = (list) => list.filter(p => {
+        // Still being created over there: mounting it would make a second one.
+        const unborn = !p.terminalId && (!p.type || p.type === 'local' || p.type === 'ssh');
+        if (unborn && !mine.has(p.id)) { held.push(p); return false; }
+        return true;
+      });
+      const own = (p) => {
+        const m = mine.get(p.id);
+        if (!m) return p;
+        const q = { ...p };
+        for (const k of ['chatView', 'sftpPath', '_restoreKey']) { if (m[k] === undefined) delete q[k]; else q[k] = m[k]; }
+        return q;
+      };
+      return { panels: settle(out.panels).map(own), minimizedPanels: settle(out.minimizedPanels).map(own), windows: out.windows, held, out };
+    };
+    const apply = () => {
+      clearTimeout(sync.timer);
+      sync.timer = null;
+      if (!sync.incoming) return;
+      const here = liveRef.current;
+      const next = merge();
+      if (!next.panels.length) { sync.incoming = null; return; }   // the last one stays, as when closing by hand
+      const behind = shared(next.out) !== shared(sync.incoming);
+      sync.base = sync.incoming;
+      sync.seen = sync.incoming._rev;
+      sync.held = next.held;
+      sync.incoming = null;
+      const same = shared(next) === shared(here);
+      if (!same) {
+        sync.applied = behind ? null : next;
+        setPanels(next.panels);
+        setMinimizedPanels(next.minimizedPanels);
+        setWindows(next.windows);
+        const at = next.panels.find(p => p.id === here.activePanel);
+        const win = next.windows.some(w => w.id === here.activeWindowId) ? here.activeWindowId : (next.windows[0] || {}).id;
+        if (win && win !== here.activeWindowId) setActiveWindowId(win);
+        if (!at) setActivePanel((next.panels.find(p => p.windowId === win) || next.panels[0]).id);
+      } else if (behind) setResend(n => n + 1);
+    };
+    const receive = (data) => {
+      if (!data || !Array.isArray(data.panels) || !data.panels.length) return;
+      sync.incoming = data;
+      // Closed over there: let its frame go before taking it out, as
+      // handleClosePanel does, or the renderer may crash.
+      const stay = new Set(merge().panels.map(p => p.id));
+      const going = liveRef.current.panels.filter(p => !stay.has(p.id));
+      if (!going.length) { apply(); return; }
+      for (const p of going) {
+        try { const f = document.querySelector(`[data-panel-id="${p.id}"] iframe`); if (f) f.src = 'about:blank'; } catch (e) {}
+      }
+      clearTimeout(sync.timer);
+      sync.timer = setTimeout(apply, 150);
+    };
+    sync.receive = receive;
 
     const handleWorkspace = (data) => {
-      if (workspaceReceived) return;
+      if (workspaceReceived) { receive(data); return; }
       workspaceReceived = true;
+      sync.seen = (data && data._rev) || null;
+      sync.base = data && data.panels && data.panels.length ? data : null;
       setWsReady(true);
       if (data && data.panels && data.panels.length > 0) {
         // Ensure all panels have a windowId (migration from old format)
@@ -686,12 +761,16 @@ function TerminalView() {
     // Asked on each connect until it comes: a link that drops in between
     // would otherwise leave the page waiting for good.
     const ask = () => { if (!workspaceReceived) socket.emit('get-workspace'); };
+    const onSync = (data) => { if (workspaceReceived) receive(data); };
     socket.on('workspace', handleWorkspace);
+    socket.on('workspace-sync', onSync);
     socket.on('connect', ask);
     if (socket.connected) ask();
 
     return () => {
+      clearTimeout(sync.timer);
       socket.off('workspace', handleWorkspace);
+      socket.off('workspace-sync', onSync);
       socket.off('connect', ask);
     };
   }, [socket]);
@@ -700,10 +779,23 @@ function TerminalView() {
   useEffect(() => {
     if (socket && wsReady && panels.length > 0) {
       const data = { panels, activePanel, minimizedPanels, windows, activeWindowId, lastActiveByWindow };
-      socket.emit('update-workspace', data);
       saveWorkspace(data);
+      const sync = syncRef.current;
+      const a = sync.applied;
+      // It came from the server just now: nothing to tell it.
+      if (a && a.panels === panels && a.minimizedPanels === minimizedPanels && a.windows === windows) { sync.applied = null; return; }
+      sync.applied = null;
+      const sent = { ...data, panels: [...panels, ...sync.held] };
+      socket.emit('update-workspace', { ...sent, _seen: sync.seen || undefined }, (r) => {
+        if (!r) return;
+        if (r.layout) { sync.receive && sync.receive({ ...r.layout, _rev: r.rev }); return; }
+        clearTimeout(sync.timer);
+        sync.incoming = null;
+        sync.base = sent;
+        sync.seen = r.rev;
+      });
     }
-  }, [wsReady, panels, activePanel, socket, minimizedPanels, windows, activeWindowId, lastActiveByWindow]);
+  }, [wsReady, panels, activePanel, socket, minimizedPanels, windows, activeWindowId, lastActiveByWindow, resend]);
 
   // Update overflow state on tabs (show/hide arrow buttons)
   useEffect(() => {

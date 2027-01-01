@@ -1,4 +1,5 @@
 require('dotenv').config({ path: require('./paths').envFile });
+const workspaceSync = require('./workspace-sync');
 const express = require('express');
 const http = require('http');
 const https = require('https');
@@ -862,23 +863,8 @@ io.on('connection', (socket) => {
     if (vaultwardenApi.keepAlive) vaultwardenApi.keepAlive(socket.userId);
   });
 
-  // Send workspace layout on connect
-  const workspace = database.getWorkspaceLayout(socket.userId);
-  socket.emit('workspace', workspace || { panels: [], activePanel: null, minimizedPanels: [] });
-
-  // Workspace events
-  socket.on('get-workspace', () => {
-    const ws = database.getWorkspaceLayout(socket.userId);
-    socket.emit('workspace', ws || { panels: [], activePanel: null, minimizedPanels: [] });
-  });
-
-  socket.on('update-workspace', (data) => {
-    try {
-      database.saveWorkspaceLayout(socket.userId, data);
-    } catch (error) {
-      logger.error('Failed to update workspace:', error);
-    }
-  });
+  // The workspace: sent on connect, merged on save, told to the other devices
+  workspaceSync(io, socket, database, logger);
 
   // Terminal management via ttyd
   socket.on('create-terminal', async (data) => {
