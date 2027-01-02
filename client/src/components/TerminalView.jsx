@@ -43,7 +43,7 @@ import { v4 as uuidv4 } from 'uuid';
 import logger from '../utils/logger';
 import { cachedWorkspace, saveWorkspace } from '../utils/localCache';
 import { mergeWorkspace, shared, flat } from '../utils/workspaceMerge';
-import { markUsed, usedAt, splitMinimized } from '../utils/recentPanes';
+import { markUsed, usedAt, splitMinimized, recentPanes, allUsed, learnUsed } from '../utils/recentPanes';
 
 function TerminalView() {
   const navigate = useNavigate();
@@ -620,12 +620,23 @@ function TerminalView() {
   // pane you only pass through (cleaning up one after another) is not used.
   useEffect(() => {
     if (!activePanel || !docVisible) return;
-    const dwell = setTimeout(() => markUsed(activePanel), 3000);
+    const mark = () => { const m = markUsed(activePanel); if (m && socket && socket.connected) socket.emit('panes-used', m); };
+    const dwell = setTimeout(mark, 3000);
     const t = setInterval(() => {
-      if (Date.now() - (window.__muxtermLastTouch || 0) < 15000) markUsed(activePanel);
+      if (Date.now() - (window.__muxtermLastTouch || 0) < 15000) mark();
     }, 15000);
     return () => { clearTimeout(dwell); clearInterval(t); };
-  }, [activePanel, docVisible]);
+  }, [activePanel, docVisible, socket]);
+  // What you used on another device counts here too. All of it is told on
+  // each connect, so the server needs to keep nothing.
+  useEffect(() => {
+    if (!socket) return;
+    const tell = () => socket.emit('panes-used', allUsed());
+    socket.on('panes-used', learnUsed);
+    socket.on('connect', tell);
+    if (socket.connected) tell();
+    return () => { socket.off('panes-used', learnUsed); socket.off('connect', tell); };
+  }, [socket]);
   // Claude finished something you have not seen there, or waits for you.
   const needsYou = (p) => !!(p.terminalId && (unseen[p.terminalId] || (claudeStatus[p.terminalId] || {}).waiting));
   const paneWhere = (p) => (windows.length > 1 ? (windows.find(w => w.id === (p.windowId || 'w1')) || {}).name || '' : '');
@@ -1951,9 +1962,12 @@ function TerminalView() {
           const wid = p.windowId || 'w1';
           return windows.some(w => w.id === wid) ? wid : activeWindowId;
         };
+        // Filtering looks through all of them alike. An open pane also stays
+        // in its window; a minimized one is only listed once.
+        const recents = f ? [] : recentPanes(panels, minimizedPanels, activePanel, needsYou);
+        const onTop = new Set(recents.filter(r => r.minimized).map(r => r.panel.id));
         const { recent, rest } = splitMinimized(minimizedPanels, needsYou);
-        const recents = f ? [] : recent;   // filtering looks through all of them alike
-        const others = f ? [...recent, ...rest] : rest;
+        const others = [...recent, ...rest].filter(p => !onTop.has(p.id));
         // The current window first, the rest in tab order.
         const ordered = [...windows.filter(w => w.id === activeWindowId), ...windows.filter(w => w.id !== activeWindowId)];
         const groups = ordered.map(win => {
@@ -2027,8 +2041,8 @@ function TerminalView() {
               </div>
               {recents.length > 0 ? (
                 <div data-recents style={{ marginBottom: 4 }}>
-                  <div style={{ padding: '4px 16px', fontSize: 11, textTransform: 'uppercase', letterSpacing: 1, color: '#888' }}>Minimizados recientes</div>
-                  {recents.map(p => row(p, true, recentLine(p) || 'minimizado'))}
+                  <div style={{ padding: '4px 16px', fontSize: 11, textTransform: 'uppercase', letterSpacing: 1, color: '#888' }}>Usados recientemente</div>
+                  {recents.map(({ panel: p, minimized: m }) => row(p, m, [recentLine(p), m ? 'minimizado' : ''].filter(Boolean).join(' · ')))}
                 </div>
               ) : null}
               {groups.length === 0 && recents.length === 0 ? (

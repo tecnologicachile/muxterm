@@ -12,6 +12,25 @@ function stateOf(userId) {
   return u;
 }
 
+const USED_MS = 30 * 24 * 3600 * 1000;
+const USED_MAX = 500;
+const used = new Map();                       // userId -> Map(pane id -> when it was last used)
+
+/** Takes in when panes were used; returns only what was news. */
+function learnUsed(userId, marks) {
+  const now = Date.now();
+  let m = used.get(userId);
+  if (!m) used.set(userId, m = new Map());
+  const news = {};
+  for (const [id, t] of Object.entries(marks).slice(0, USED_MAX)) {
+    if (id.length > 64 || !Number.isFinite(t) || now - t > USED_MS) continue;
+    const at = Math.min(t, now);              // a clock ahead must not stay on top
+    if (at > (m.get(id) || 0)) { m.set(id, at); news[id] = at; }
+  }
+  if (m.size > USED_MAX) used.set(userId, new Map([...m].sort((a, b) => b[1] - a[1]).slice(0, USED_MAX)));
+  return news;
+}
+
 /**
  * Names this content: the version it already has, or a new one. What a device
  * keeps to itself counts here, so its later changes are told from its old ones.
@@ -46,6 +65,15 @@ module.exports = function workspaceSync(io, socket, database, logger) {
     const ws = read();
     oldBase = ws;
     socket.emit('workspace', ws);
+  });
+
+  // Apart from the layout: using a pane must not save it all again. Each
+  // device tells all it knows when it connects, and gets what the rest know.
+  if (used.has(userId)) socket.emit('panes-used', Object.fromEntries(used.get(userId)));
+  socket.on('panes-used', (marks) => {
+    if (!marks || typeof marks !== 'object') return;
+    const news = learnUsed(userId, marks);
+    if (Object.keys(news).length) socket.to(room).emit('panes-used', news);
   });
 
   socket.on('update-workspace', (data, ack) => {
